@@ -104,7 +104,10 @@ def build_envelope(status, data):
 
 
 def publish(mqtt_client, status, data):
-    mqtt_client.publish(MQTT_TOPIC, json.dumps(build_envelope(status, data)), qos=0)
+    # DeepFace returns NumPy numbers (float32), which json cannot encode: convert them
+    payload = json.dumps(build_envelope(status, data),
+                         default=lambda o: o.item() if hasattr(o, "item") else str(o))
+    mqtt_client.publish(MQTT_TOPIC, payload, qos=0)
 
 
 def contract_emotion(emotion):
