@@ -1,0 +1,6 @@
+timestamp,t_rel,command_id,driver,mood,intent,confidence,hr_before,hr_after,hr_delta,stress_before_weighted,stress_after_weighted,recovery_weighted,stress_before_fuzzy,stress_after_fuzzy,recovery_fuzzy,stress_before_kalman,stress_after_kalman,recovery_kalman
+1796156571.575,100.22,c-0001,kalman,unsure,ENCOURAGE,0.488,85.2,87.0,1.8,0.545,0.621,-0.076,0.436,0.327,0.109,0.348,0.152,0.196
+1796156592.641,121.29,c-0002,kalman,unsure,ENCOURAGE,0.436,74.2,74.4,0.2,0.284,0.093,0.191,0.196,0.092,0.104,0.409,0.07,0.339
+1796156615.699,144.35,c-0003,kalman,joy,AFFIRM,0.517,73.6,72.6,-1.0,0.0,0.165,-0.165,0.0,0.183,-0.183,0.124,0.157,-0.033
+1796156650.773,179.42,c-0004,kalman,calm_confident,CHALLENGE,0.41,72.7,68.8,-3.9,0.087,0.172,-0.085,0.0,0.182,-0.182,0.0,0.15,-0.15
+1796156673.818,202.47,c-0005,kalman,unsure,ENCOURAGE,0.359,67.1,69.8,2.7,0.17,0.19,-0.02,0.172,0.08,0.092,0.148,0.039,0.109

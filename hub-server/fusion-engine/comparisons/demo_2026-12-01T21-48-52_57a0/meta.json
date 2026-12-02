@@ -1,0 +1,15 @@
+{
+  "run_id": "demo_2026-12-01T21-48-52_57a0",
+  "kind": "demo",
+  "driver": "kalman",
+  "driver_mode": "ab",
+  "interview_type": null,
+  "adaptive": true,
+  "started_at": "2026-12-01T21:48:52",
+  "baseline_seconds": 60.0,
+  "strategies": {
+    "weighted": "Decision-level fusion with hand-set weights scaled by sensor confidence, a cross-modal arousal boost and EMA smoothing (previous engine, reference)",
+    "fuzzy": "Mamdani fuzzy rule base mapping sensor channels to arousal and valence (adapted from Mandryk & Atkins, 2007, IJHCS 65(4)); rules with a missing sensor are skipped, rule strength is scaled by sensor confidence",
+    "kalman": "Kalman filter fusion over time (after Glodek et al., 2013, MCS): hidden valence/arousal with a mean-reverting process model; each fresh sensor reading is an observation whose noise is estimated from the resting baseline and inflated by low sensor confidence"
+  }
+}
