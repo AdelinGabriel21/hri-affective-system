@@ -1,336 +1,219 @@
-"""Multimodal fusion engine with A/B comparison of fusion strategies (contract v1).
+"""Multimodal fusion engine (contract v1, see docs/protocol_spec.md).
 
-Every tick (1 Hz) the same baseline-normalized sensor channels go to every strategy in
-fusion_strategies.py (weighted / fuzzy / kalman):
-
-  * the *driver* publishes affect/state and decides when the robot reacts;
-  * the others run in shadow mode: same input, their output goes to affect/compare and to the
-    comparison files, and they record the interventions they *would* have triggered.
-
-FUSION_DRIVER=weighted|fuzzy|kalman fixes the driver. FUSION_DRIVER=ab assigns one of AB_METHODS
-to each session, always the one that has driven the fewest sessions so far, so the robot's
-reactions can be compared between sessions (A/B test). Everything is stored per run in
-COMPARISON_DIR/<run_id>/, see comparison_logger.py; compare_sessions.py builds the overview.
-
-Subscribes: telemetry/#, robot/status, session/control
-Publishes:  affect/state, affect/compare, affect/intervention_eval, robot/command, session/state
+Subscribes to telemetry/#, robot/status and session/control.
+Publishes affect/state at a fixed rate, robot/command when the robot should react,
+and session/state (retained) whenever the session changes.
 """
 import json
 import math
 import os
-import random
 import threading
 import time
 import uuid
 from datetime import datetime
-from pathlib import Path
 
 import paho.mqtt.client as mqtt
 from dotenv import load_dotenv
-
-from comparison_logger import ComparisonLogger, completed_runs_by_driver
-from fusion_strategies import (
-    STRATEGIES, KalmanFusion, PolicyGate, Reading, classify_circumplex, clamp, stress_index,
-)
 
 load_dotenv()
 
 BROKER_HOST = os.getenv("MQTT_HOST", "localhost")
 BROKER_PORT = int(os.getenv("MQTT_PORT", 1883))
-# Port 443 is the public Cloudflare endpoint, which only speaks WebSockets over TLS
-USE_WSS = os.getenv("MQTT_USE_WSS", "false").lower() == "true" or BROKER_PORT == 443
+USE_WSS = os.getenv("MQTT_USE_WSS", "false").lower() == "true"
 MQTT_USERNAME = os.getenv("MQTT_USERNAME") or None
 MQTT_PASSWORD = os.getenv("MQTT_PASSWORD") or None
 
 CONTRACT_VERSION = 1
 SOURCES = ("polar", "eeg", "cv")
 
-TICK_SECONDS = 1.0
-STALE_SECONDS = 3.0
+TICK_SECONDS = 1.0             # affect/state publish period
+STALE_SECONDS = 3.0            # a source silent for longer than this is "stale"
 BASELINE_SECONDS = float(os.getenv("BASELINE_SECONDS", 60))
-POST_INTERVENTION_DELAY_SEC = 12.0
-FAA_SCALE = 0.2               # fallback for FAA before the baseline exists
+SMOOTHING_ALPHA = 0.3          # EMA on the fused output (1.0 = no smoothing)
+FAA_SCALE = 0.2                # FAA of +-0.2 maps to roughly +-0.76 valence
+ROBOT_COOLDOWN_SECONDS = 20
+STRESS_TICKS_TO_REACT = 3      # consecutive "stressed" ticks before the robot reacts
 
-FUSION_DRIVER = os.getenv("FUSION_DRIVER", "ab").strip().lower()
-AB_METHODS = [m.strip().lower() for m in os.getenv("AB_METHODS", "fuzzy,kalman").split(",") if m.strip()]
-COMPARISON_DIR = Path(os.getenv("COMPARISON_DIR") or Path(__file__).resolve().parent / "comparisons")
-KALMAN_Q = float(os.getenv("KALMAN_Q", 0.02))
-KALMAN_TAU = float(os.getenv("KALMAN_TAU", 30))
-
-clock = time.time  # swapped for a fake clock when replaying in tests
-
-# Adaptive policy: mood -> (intent, text, animation tag known by the NAO bridge, speech rate)
-POLICY = {
-    "stressed":       ("SOOTHE", "Take your time. Let's take a deep breath before we continue.", "open_arms", 0.85),
-    "unsure":         ("ENCOURAGE", "You are doing fine. Let me rephrase that with a simpler angle.", "nod", 0.95),
-    "calm_confident": ("CHALLENGE", "Great composure. Let's try a deeper technical follow-up question.", "explain", 1.0),
-    "joy":            ("AFFIRM", "I like your enthusiasm! Let's keep that momentum going.", "nod", 1.0),
-}
-CONTRACT_LABEL = {"stressed": "stressed", "calm_confident": "calm"}  # everything else -> neutral
-
-
-def make_strategies():
-    strategies = {name: cls() for name, cls in STRATEGIES.items()}
-    strategies["kalman"] = KalmanFusion(q=KALMAN_Q, tau=KALMAN_TAU)
-    return strategies
-
-
-# --------------------------------------------------------------------------- baseline
-
-FEATURES = {"polar": ("hr_bpm", "rmssd_ms"), "eeg": ("faa", "calm_score"), "cv": ("valence", "arousal")}
-MIN_STD = {"hr_bpm": 3.0, "rmssd_ms": 5.0, "faa": 0.02, "calm_score": 0.05}
+# Per-source weights, renormalized over the sources usable at each tick
+VALENCE_WEIGHTS = {"cv": 0.6, "eeg": 0.4}
+AROUSAL_WEIGHTS = {"polar": 0.5, "cv": 0.3, "eeg": 0.2}
 
 
 class Baseline:
-    """Resting statistics per feature, collected for BASELINE_SECONDS from the first sample."""
+    """Collects resting samples per feature, then converts later values to z-scores.
+
+    The collection window starts with the first sample, so it also works when
+    sensors are started after the hub. A new Baseline is created per session.
+    """
+    MIN_STD = {"hr_bpm": 3.0, "rmssd_ms": 5.0, "calm_score": 0.05}
+    MIN_SAMPLES = 5
 
     def __init__(self):
         self.started_at = None
         self.samples = {}
-        self.history = []   # (source, data) of every baseline message, to estimate sensor noise
-        self.stats = None   # {(source, feature): (mean, std)} once frozen
+        self.stats = None  # {feature: (mean, std)} once frozen
 
     @property
     def ready(self):
         return self.stats is not None
 
-    def add(self, source, data, now):
-        if self.ready or not data:
+    def add(self, feature, value):
+        if self.ready or value is None:
             return
         if self.started_at is None:
-            self.started_at = now
-        self.history.append((source, data))
-        for feature in FEATURES.get(source, ()):
-            value = data.get(feature)
-            if isinstance(value, (int, float)):
-                self.samples.setdefault((source, feature), []).append(float(value))
+            self.started_at = time.time()
+        self.samples.setdefault(feature, []).append(value)
 
     def update(self, now):
-        """Freeze the statistics once the window is over. Returns True on the tick it freezes."""
         if self.ready or self.started_at is None or now - self.started_at < BASELINE_SECONDS:
-            return False
+            return
         self.stats = {}
-        for key, xs in self.samples.items():
-            if len(xs) < 5:
+        for feature, xs in self.samples.items():
+            if len(xs) < self.MIN_SAMPLES:
                 continue
             mean = sum(xs) / len(xs)
             std = math.sqrt(sum((x - mean) ** 2 for x in xs) / len(xs))
-            self.stats[key] = (mean, max(std, MIN_STD.get(key[1], 0.05)))
-        return True
+            self.stats[feature] = (mean, max(std, self.MIN_STD.get(feature, 1e-3)))
+        summary = ", ".join(f"{f}={m:.2f}+-{s:.2f}" for f, (m, s) in self.stats.items()) or "no features"
+        print(f"[FUSION] Baseline ready: {summary}")
 
-    def z(self, source, feature, value):
-        if value is None or not self.stats or (source, feature) not in self.stats:
+    def z(self, feature, value):
+        if value is None or not self.stats or feature not in self.stats:
             return None
-        mean, std = self.stats[(source, feature)]
+        mean, std = self.stats[feature]
         return (value - mean) / std
-
-    def mean(self, source, feature):
-        if not self.stats or (source, feature) not in self.stats:
-            return None
-        return self.stats[(source, feature)][0]
-
-
-def squash(z):
-    """Unbounded z-score to -1..1 (z = +-2 gives about +-0.76)."""
-    return math.tanh(z / 2.0)
-
-
-def to_channels(source, data, baseline):
-    """One sensor message -> normalized fusion channels (see fusion_strategies.py)."""
-    out = {}
-    if source == "polar":
-        parts = []
-        z_hr = baseline.z("polar", "hr_bpm", data.get("hr_bpm"))
-        if z_hr is not None:
-            parts.append(z_hr)
-        z_rmssd = baseline.z("polar", "rmssd_ms", data.get("rmssd_ms"))
-        if z_rmssd is not None:
-            parts.append(-z_rmssd)  # lower HRV than at rest = more aroused
-        if parts:
-            out["polar_a"] = squash(sum(parts) / len(parts))
-    elif source == "eeg":
-        faa = data.get("faa")
-        if faa is not None:
-            z_faa = baseline.z("eeg", "faa", faa)
-            out["eeg_v"] = squash(z_faa) if z_faa is not None else math.tanh(faa / FAA_SCALE)
-        z_calm = baseline.z("eeg", "calm_score", data.get("calm_score"))
-        if z_calm is not None:
-            out["eeg_a"] = squash(-z_calm)
-    elif source == "cv":
-        # Already a calibrated circumplex estimate: only remove the person's resting-face offset
-        for feature, channel in (("valence", "cv_v"), ("arousal", "cv_a")):
-            value = data.get(feature)
-            if value is not None:
-                out[channel] = clamp(value - (baseline.mean("cv", feature) or 0.0))
-    return out
-
-
-def estimate_channel_noise(baseline):
-    """Measurement noise per channel at rest: half the mean squared tick-to-tick change.
-
-    Affect barely changes while resting, so fast fluctuations are mostly sensor noise. The
-    Kalman filter uses these values to trust quiet sensors more than noisy ones.
-    """
-    series = {}
-    for source, data in baseline.history:
-        for channel, value in to_channels(source, data, baseline).items():
-            series.setdefault(channel, []).append(value)
-    noise = {}
-    for channel, xs in series.items():
-        if len(xs) >= 5:
-            diffs = [b - a for a, b in zip(xs, xs[1:])]
-            noise[channel] = round(sum(d * d for d in diffs) / len(diffs) / 2.0, 5)
-    return noise
-
-
-def sensor_confidence(source, data):
-    if source == "cv":
-        return clamp(float(data.get("emotion_confidence") or 0.9), 0.0, 1.0)
-    if source == "polar":
-        confidence = 0.95 if data.get("contact") is not False else 0.3
-        return confidence if data.get("rmssd_ms") is not None else confidence * 0.8
-    return 0.85  # eeg: the Crown reports no per-sample quality yet
-
-
-# --------------------------------------------------------------------------- runs
-
-class Run:
-    """One session (started by the app) or one demo run (engine started without a session)."""
-
-    def __init__(self, kind, driver, interview_type=None, adaptive=True):
-        stamp = f"{datetime.now():%Y-%m-%dT%H-%M-%S}_{uuid.uuid4().hex[:4]}"
-        self.run_id = stamp if kind == "session" else f"demo_{stamp}"
-        self.kind = kind
-        self.driver = driver
-        self.interview_type = interview_type
-        self.adaptive = adaptive
-        self.phase = "baseline"
-        self.question_index = 0
-        self.started_at = clock()
-        self.baseline = Baseline()
-        self.strategies = make_strategies()
-        self.gates = {name: PolicyGate() for name in self.strategies}
-        self.pending_eval = None
-        self.noise = {}
-        self.logger = ComparisonLogger(COMPARISON_DIR, self.run_id, {
-            "run_id": self.run_id,
-            "kind": kind,
-            "driver": driver,
-            "driver_mode": FUSION_DRIVER,
-            "interview_type": interview_type,
-            "adaptive": adaptive,
-            "started_at": datetime.now().isoformat(timespec="seconds"),
-            "baseline_seconds": BASELINE_SECONDS,
-        }, self.strategies, TICK_SECONDS)
 
 
 # Shared state, touched by the MQTT network thread and the tick loop
 lock = threading.Lock()
-sources = {s: {"status": "missing", "data": None, "last_seen": 0.0, "confidence": 0.0} for s in SOURCES}
-run = None
-last_session = None           # session/state of the last finished session
+sources = {s: {"status": "missing", "data": None, "last_seen": 0.0} for s in SOURCES}
+baseline = Baseline()
+session = None                 # dict while a session exists, see publish_session_state()
 robot_state = "offline"
+fused = {"valence": None, "arousal": None}
+stressed_ticks = 0
+last_robot_command_time = 0.0
 command_counter = 0
-last_tick_time = 0.0
 warned_topics = set()
 
 
-def pick_driver():
-    if FUSION_DRIVER != "ab":
-        return FUSION_DRIVER
-    counts = completed_runs_by_driver(COMPARISON_DIR)
-    fewest = min(counts.get(m, 0) for m in AB_METHODS)
-    return random.choice([m for m in AB_METHODS if counts.get(m, 0) == fewest])
-
-
-def start_run(kind, interview_type=None, adaptive=True):
-    global run
-    if run is not None:
-        finish_run()
-    run = Run(kind, pick_driver(), interview_type, adaptive)
-    print(f"[RUN] Started {run.run_id} | driver={run.driver} (mode {FUSION_DRIVER}) | "
-          f"adaptive={adaptive} | collecting {BASELINE_SECONDS:.0f}s baseline...")
-
-
-def finish_run():
-    global run
-    if run is None:
-        return
-    run.phase = "finished"
-    summary = run.logger.close({
-        "ended_at": datetime.now().isoformat(timespec="seconds"),
-        "question_count": run.question_index,
-        "sensor_noise": run.noise,
-    })
-    print(f"[RUN] Finished {run.run_id} -> {run.logger.dir}")
-    for name, stats in summary["methods"].items():
-        marker = "*" if name == run.driver else " "
-        print(f"   {marker} {name:9s} mean stress {stats['mean_stress']}  jitter {stats['jitter']}  "
-              f"would trigger {stats['would_trigger']}")
-    run = None
-
-
-# --------------------------------------------------------------------------- MQTT output
-
 def envelope(data, status="ok"):
     return {
-        "v": CONTRACT_VERSION, "source": "hub", "device": "fusion_engine",
-        "timestamp": clock(), "status": status, "mock": False, "data": data,
+        "v": CONTRACT_VERSION,
+        "source": "hub",
+        "device": "fusion_engine",
+        "timestamp": time.time(),
+        "status": status,
+        "mock": False,
+        "data": data,
     }
 
 
-def session_state():
-    if run is not None and run.kind == "session":
-        return {
-            "session_id": run.run_id, "phase": run.phase, "interview_type": run.interview_type,
-            "adaptive": run.adaptive, "question_index": run.question_index, "question_count": None,
-            "fusion_method": run.driver,
-        }
-    return last_session or {
-        "session_id": None, "phase": "idle", "interview_type": None,
-        "adaptive": None, "question_index": None, "question_count": None,
-    }
+def squash(z):
+    """Map an unbounded z-score to -1..1 (z = +-2 gives about +-0.76)."""
+    return math.tanh(z / 2)
+
+
+def clamp(x, lo, hi):
+    return max(lo, min(hi, x))
+
+
+def weighted_mean(parts):
+    total = sum(w for w, _ in parts)
+    if total <= 0:
+        return None
+    return sum(w * x for w, x in parts) / total
+
+
+def smooth(previous, new):
+    if new is None or previous is None:
+        return new
+    return SMOOTHING_ALPHA * new + (1 - SMOOTHING_ALPHA) * previous
+
+
+def source_estimates(source, data):
+    """Map one source's features to (valence, arousal) in -1..1, None where unavailable."""
+    if source == "cv":
+        return data.get("valence"), data.get("arousal")
+
+    if source == "polar":
+        parts = []
+        z_hr = baseline.z("hr_bpm", data.get("hr_bpm"))
+        if z_hr is not None:
+            parts.append(z_hr)
+        z_rmssd = baseline.z("rmssd_ms", data.get("rmssd_ms"))
+        if z_rmssd is not None:
+            parts.append(-z_rmssd)  # lower HRV than baseline = more aroused
+        return None, squash(sum(parts) / len(parts)) if parts else None
+
+    if source == "eeg":
+        faa = data.get("faa")
+        valence = math.tanh(faa / FAA_SCALE) if faa is not None else None
+        z_calm = baseline.z("calm_score", data.get("calm_score"))
+        arousal = squash(-z_calm) if z_calm is not None else None
+        return valence, arousal
+
+    return None, None
+
+
+def stress_and_label(valence, arousal):
+    """Heuristic: stress is high activation combined with negative valence."""
+    if valence is None and arousal is None:
+        return None, "unknown"
+    stress = 0.6 * max(0.0, arousal or 0.0) + 0.4 * max(0.0, -(valence or 0.0))
+    stress = clamp(stress / 0.6 if valence is None else stress, 0.0, 1.0)
+    if stress >= 0.6:
+        label = "stressed"
+    elif stress < 0.25 and (arousal is None or arousal <= 0.0):
+        label = "calm"
+    else:
+        label = "neutral"
+    return stress, label
+
+
+def current_session_id():
+    if session and session["phase"] != "finished":
+        return session["session_id"]
+    return None
 
 
 def publish_session_state(client):
-    client.publish("session/state", json.dumps(envelope(session_state())), qos=1, retain=True)
+    data = dict(session) if session else {
+        "session_id": None, "phase": "idle", "interview_type": None,
+        "adaptive": None, "question_index": None, "question_count": None,
+    }
+    client.publish("session/state", json.dumps(envelope(data)), qos=1, retain=True)
 
 
-def send_robot_command(client, intent, text, animation, speech_rate, mood, confidence, stress_before):
+def send_robot_command(client, action, text=None, animation=None, speech_rate=None):
     global command_counter
     command_counter += 1
     data = {
         "command_id": f"c-{command_counter:04d}",
-        "action": "say",
+        "action": action,
         "text": text,
         "animation": animation,
         "speech_rate": speech_rate,
-        # extra fields, ignored by the bridge, kept for the app and the recordings
-        "intent": intent,
-        "triggered_by": mood,
-        "confidence": confidence,
-        "stress_before": stress_before,
-        "fusion_method": run.driver,
-        "session_id": run.run_id if run.kind == "session" else None,
     }
-    print(f"[DECISION] {run.driver}: {mood} ({confidence}) -> {intent} {data['command_id']}")
+    print(f"[DECISION] robot/command {data['command_id']}: {action} {text!r}")
     client.publish("robot/command", json.dumps(envelope(data)), qos=1)
-    return data["command_id"]
 
 
-# --------------------------------------------------------------------------- MQTT input
-
-def handle_telemetry(source, packet, now):
+def handle_telemetry(source, packet):
     if source not in sources:
         return
     entry = sources[source]
-    entry["last_seen"] = now
+    entry["last_seen"] = time.time()
     entry["status"] = packet.get("status", "error")
     data = packet.get("data") if entry["status"] == "ok" else None
     entry["data"] = data
-    entry["confidence"] = sensor_confidence(source, data) if data else 0.0
-    if data and run is not None:
-        run.baseline.add(source, data, now)
+    if not data:
+        return
+    if source == "polar":
+        baseline.add("hr_bpm", data.get("hr_bpm"))
+        baseline.add("rmssd_ms", data.get("rmssd_ms"))
+    elif source == "eeg":
+        baseline.add("calm_score", data.get("calm_score"))
 
 
 def handle_robot_status(packet):
@@ -339,18 +222,27 @@ def handle_robot_status(packet):
 
 
 def handle_session_control(client, packet):
-    global run, last_session
+    global session, baseline
     data = packet.get("data") or {}
     command = data.get("command")
+
     if command == "start":
-        start_run("session", data.get("interview_type"), bool(data.get("adaptive", True)))
-    elif command == "stop" and run is not None and run.kind == "session":
-        last_session = dict(session_state(), phase="finished")
-        finish_run()
-    elif command == "next_question" and run is not None and run.kind == "session":
-        run.question_index += 1
+        session_id = f"{datetime.now():%Y-%m-%dT%H-%M-%S}_{uuid.uuid4().hex[:4]}"
+        session = {
+            "session_id": session_id,
+            "phase": "baseline",
+            "interview_type": data.get("interview_type"),
+            "adaptive": bool(data.get("adaptive", True)),
+            "question_index": 0,
+            "question_count": None,  # set once the question bank exists
+        }
+        baseline = Baseline()
+        print(f"[SESSION] Started {session_id} (adaptive={session['adaptive']}), collecting baseline...")
+    elif command == "stop" and session:
+        session["phase"] = "finished"
+        print(f"[SESSION] Finished {session['session_id']}")
     else:
-        print(f"[SESSION] Ignoring command {command!r}")
+        print(f"[SESSION] Ignoring unsupported command: {command!r}")
         return
     publish_session_state(client)
 
@@ -372,157 +264,83 @@ def on_message(client, userdata, msg):
             warned_topics.add(msg.topic)
             print(f"[FUSION] Ignoring messages on {msg.topic} that do not follow contract v{CONTRACT_VERSION}")
         return
-    try:
-        with lock:
-            if msg.topic.startswith("telemetry/"):
-                handle_telemetry(msg.topic.split("/", 1)[1], packet, clock())
-            elif msg.topic == "robot/status":
-                handle_robot_status(packet)
-            elif msg.topic == "session/control":
-                handle_session_control(client, packet)
-    except Exception as e:  # one bad message must not kill the network thread
-        print(f"[FUSION ERROR] {msg.topic}: {e!r}")
+
+    with lock:
+        if msg.topic.startswith("telemetry/"):
+            handle_telemetry(msg.topic.split("/", 1)[1], packet)
+        elif msg.topic == "robot/status":
+            handle_robot_status(packet)
+        elif msg.topic == "session/control":
+            handle_session_control(client, packet)
 
 
-# --------------------------------------------------------------------------- tick
+def maybe_react(client, label, now):
+    """Placeholder adaptation: say something calming after sustained stress."""
+    global stressed_ticks, last_robot_command_time
+    stressed_ticks = stressed_ticks + 1 if label == "stressed" else 0
 
-def current_hr():
-    polar = sources["polar"]
-    if polar["status"] == "ok" and polar["data"] and clock() - polar["last_seen"] <= STALE_SECONDS:
-        return polar["data"].get("hr_bpm")
-    return None
+    # Without a session (connection phase) the robot reacts so the loop can be demoed
+    if session is not None and not (session["phase"] == "interview" and session["adaptive"]):
+        return
+    if stressed_ticks < STRESS_TICKS_TO_REACT or robot_state == "speaking":
+        return
+    if now - last_robot_command_time < ROBOT_COOLDOWN_SECONDS:
+        return
 
-
-def collect_inputs(now):
-    statuses, inputs = {}, {}
-    for name, entry in sources.items():
-        status = entry["status"]
-        if status != "missing" and now - entry["last_seen"] > STALE_SECONDS:
-            status = "stale"
-        statuses[name] = status
-        if status != "ok" or not entry["data"] or run is None:
-            continue
-        fresh = entry["last_seen"] > last_tick_time
-        for channel, value in to_channels(name, entry["data"], run.baseline).items():
-            inputs[channel] = Reading(clamp(value), entry["confidence"], fresh)
-    return statuses, inputs
-
-
-def evaluate_intervention(client, results, now):
-    ev = run.pending_eval
-    hr_after = current_hr()
-    row = {
-        "timestamp": round(ev["time"], 3), "t_rel": run.logger.t_rel(ev["time"]),
-        "command_id": ev["command_id"], "driver": run.driver, "mood": ev["mood"],
-        "intent": ev["intent"], "confidence": ev["confidence"],
-        "hr_before": ev["hr_before"], "hr_after": hr_after,
-        "hr_delta": None if ev["hr_before"] is None or hr_after is None else round(hr_after - ev["hr_before"], 1),
-    }
-    for m in results:
-        before, after = ev["stress_before"][m], results[m]["stress"]
-        row[f"stress_before_{m}"] = before
-        row[f"stress_after_{m}"] = after
-        row[f"recovery_{m}"] = round(before - after, 3)
-    run.logger.log_intervention(row)
-    client.publish("affect/intervention_eval", json.dumps(envelope({"session_id": run.run_id, **row})), qos=1)
-    print(f"[RECOVERY] {row['intent']}: stress {ev['stress_before'][run.driver]} -> "
-          f"{results[run.driver]['stress']} ({run.driver}), HR delta {row['hr_delta']}")
-    run.pending_eval = None
+    last_robot_command_time = now
+    send_robot_command(
+        client, "say",
+        text="Take your time. Let's slow down and take a deep breath before we continue.",
+        animation="open_arms",
+        speech_rate=0.85,
+    )
 
 
 def tick(client):
-    global last_tick_time
-    now = clock()
+    now = time.time()
     with lock:
-        statuses, inputs = collect_inputs(now)
-        dt = now - last_tick_time if last_tick_time else TICK_SECONDS
-        last_tick_time = now
+        baseline.update(now)
+        if session and session["phase"] == "baseline" and baseline.ready:
+            session["phase"] = "interview"
+            publish_session_state(client)
 
-        if run is None:  # between sessions: report sensor status only
-            client.publish("affect/state", json.dumps(envelope({
-                "session_id": None, "valence": None, "arousal": None, "stress": None,
-                "label": "unknown", "sources": statuses,
-            })))
-            return
+        statuses = {}
+        valence_parts, arousal_parts = [], []
+        for name, entry in sources.items():
+            status = entry["status"]
+            if status != "missing" and now - entry["last_seen"] > STALE_SECONDS:
+                status = "stale"
+            statuses[name] = status
+            if status != "ok":
+                continue
+            valence, arousal = source_estimates(name, entry["data"])
+            if valence is not None:
+                valence_parts.append((VALENCE_WEIGHTS.get(name, 0.0), clamp(valence, -1.0, 1.0)))
+            if arousal is not None:
+                arousal_parts.append((AROUSAL_WEIGHTS.get(name, 0.0), clamp(arousal, -1.0, 1.0)))
 
-        if run.baseline.update(now):
-            run.noise = estimate_channel_noise(run.baseline)
-            for strategy in run.strategies.values():
-                strategy.calibrate(run.noise)
-            print(f"[FUSION] Baseline ready. Sensor noise at rest: {run.noise}")
-        if run.phase == "baseline" and run.baseline.ready:
-            run.phase = "interview"
-            if run.kind == "session":
-                publish_session_state(client)
+        fused["valence"] = smooth(fused["valence"], weighted_mean(valence_parts))
+        fused["arousal"] = smooth(fused["arousal"], weighted_mean(arousal_parts))
+        stress, label = stress_and_label(fused["valence"], fused["arousal"])
 
-        can_act = run.phase == "interview" and bool(inputs) and robot_state not in ("speaking", "moving")
-        results = {}
-        for name, strategy in run.strategies.items():
-            v, a, extras = strategy.update(inputs, dt)
-            mood, probs = classify_circumplex(v, a)
-            results[name] = {
-                "valence": round(v, 3), "arousal": round(a, 3), "stress": stress_index(v, a),
-                "mood": mood, "confidence": probs[mood], "probabilities": probs,
-                "would_trigger": run.gates[name].check(mood, now, can_act), **extras,
-            }
-
-        driver = results[run.driver]
-        if run.pending_eval and now >= run.pending_eval["eval_at"]:
-            evaluate_intervention(client, results, now)
-        if driver["would_trigger"] and run.adaptive and run.pending_eval is None:
-            intent, text, animation, rate = POLICY[driver["mood"]]
-            command_id = send_robot_command(client, intent, text, animation, rate, driver["mood"],
-                                            driver["confidence"], driver["stress"])
-            run.pending_eval = {
-                "time": now, "eval_at": now + POST_INTERVENTION_DELAY_SEC, "command_id": command_id,
-                "intent": intent, "mood": driver["mood"], "confidence": driver["confidence"],
-                "stress_before": {m: r["stress"] for m, r in results.items()}, "hr_before": current_hr(),
-            }
-
-        session_id = run.run_id if run.kind == "session" else None
-        has_input = bool(inputs)
-        client.publish("affect/state", json.dumps(envelope({
-            "session_id": session_id,
-            "valence": driver["valence"] if has_input else None,
-            "arousal": driver["arousal"] if has_input else None,
-            "stress": driver["stress"] if has_input else None,
-            "label": CONTRACT_LABEL.get(driver["mood"], "neutral") if has_input else "unknown",
+        affect = {
+            "session_id": current_session_id(),
+            "valence": None if fused["valence"] is None else round(fused["valence"], 2),
+            "arousal": None if fused["arousal"] is None else round(fused["arousal"], 2),
+            "stress": None if stress is None else round(stress, 2),
+            "label": label,
             "sources": statuses,
-            "mood": driver["mood"],
-            "probabilities": driver["probabilities"],
-            "fusion_method": run.driver,
-            "phase": run.phase,
-        })))
-        client.publish("affect/compare", json.dumps(envelope({
-            "session_id": session_id, "driver": run.driver, "phase": run.phase,
-            "methods": {m: {k: r[k] for k in r if k != "probabilities"} for m, r in results.items()},
-        })))
-        run.logger.log_tick(now, run.phase, run.question_index, run.driver, statuses, inputs, current_hr(), results)
-
-        if int(now) % 5 == 0:
-            line = "  ".join(f"{'*' if m == run.driver else ''}{m}={r['stress']:.2f}/{r['mood']}" for m, r in results.items())
-            print(f"[TICK] {run.phase:9s} {line}")
-
-
-# --------------------------------------------------------------------------- main
-
-def check_config():
-    unknown = [m for m in AB_METHODS if m not in STRATEGIES]
-    if FUSION_DRIVER != "ab" and FUSION_DRIVER not in STRATEGIES:
-        unknown.append(FUSION_DRIVER)
-    if unknown:
-        raise SystemExit(f"Unknown fusion method(s) {unknown}; choose from {list(STRATEGIES)} or 'ab'")
+        }
+        client.publish("affect/state", json.dumps(envelope(affect)))
+        maybe_react(client, label, now)
 
 
 def create_client():
-    # Unique id: a second engine (e.g. a laptop next to the hub's) must not kick the other off the
-    # broker. Both would then send robot commands, so run only one engine per broker during sessions.
-    client_id = f"fusion-engine-{uuid.uuid4().hex[:8]}"
     if USE_WSS:
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, transport="websockets")
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="fusion-engine", transport="websockets")
         client.tls_set()
     else:
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="fusion-engine")
     if MQTT_USERNAME:
         client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
     client.on_connect = on_connect
@@ -531,15 +349,12 @@ def create_client():
 
 
 def main():
-    check_config()
     client = create_client()
     scheme = "wss" if USE_WSS else "tcp"
     print(f"[FUSION] Connecting to {scheme}://{BROKER_HOST}:{BROKER_PORT}...")
     client.connect(BROKER_HOST, BROKER_PORT, 60)
     client.loop_start()
-    print(f"[FUSION] Strategies: {list(STRATEGIES)} | driver mode: {FUSION_DRIVER} | saving to {COMPARISON_DIR}")
-    with lock:
-        start_run("demo")  # until the app starts a session, so the loop can be demoed
+    print("[FUSION] Fusion engine running. Ctrl+C to stop.")
     try:
         while True:
             tick(client)
@@ -547,8 +362,6 @@ def main():
     except KeyboardInterrupt:
         print("[FUSION] Stopping.")
     finally:
-        with lock:
-            finish_run()
         client.loop_stop()
         client.disconnect()
 
