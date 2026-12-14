@@ -1,0 +1,96 @@
+{
+  "run_id": "demo_2026-12-01T22-21-11_442e",
+  "kind": "demo",
+  "driver": "kalman",
+  "driver_mode": "ab",
+  "interview_type": null,
+  "adaptive": true,
+  "started_at": "2026-12-01T22:21:11",
+  "baseline_seconds": 60.0,
+  "ended_at": "2026-12-01T22:25:04",
+  "question_count": 0,
+  "sensor_noise": {
+    "polar_a": 0.03332,
+    "eeg_v": 0.14643,
+    "eeg_a": 0.08945,
+    "cv_v": 0.00396,
+    "cv_a": 0.00372
+  },
+  "n_ticks": 233,
+  "analyzed_ticks": 135,
+  "analyzed_minutes": 2.25,
+  "methods": {
+    "weighted": {
+      "mean_stress": 0.232,
+      "std_stress": 0.181,
+      "jitter": 0.0285,
+      "mood_share": {
+        "calm_confident": 0.007,
+        "joy": 0.007,
+        "neutral": 0.289,
+        "stressed": 0.185,
+        "unsure": 0.511
+      },
+      "mood_switches_per_min": 7.56,
+      "would_trigger": 6
+    },
+    "fuzzy": {
+      "mean_stress": 0.168,
+      "std_stress": 0.127,
+      "jitter": 0.0494,
+      "mood_share": {
+        "calm_confident": 0.03,
+        "neutral": 0.393,
+        "stressed": 0.03,
+        "unsure": 0.548
+      },
+      "mood_switches_per_min": 18.22,
+      "would_trigger": 5
+    },
+    "kalman": {
+      "mean_stress": 0.142,
+      "std_stress": 0.139,
+      "jitter": 0.0473,
+      "mood_share": {
+        "calm_confident": 0.081,
+        "joy": 0.081,
+        "neutral": 0.444,
+        "stressed": 0.052,
+        "unsure": 0.341
+      },
+      "mood_switches_per_min": 19.11,
+      "would_trigger": 6
+    }
+  },
+  "pairwise": {
+    "weighted_vs_fuzzy": {
+      "mood_agreement": 0.644,
+      "stress_correlation": 0.904,
+      "stress_mean_abs_diff": 0.076
+    },
+    "weighted_vs_kalman": {
+      "mood_agreement": 0.533,
+      "stress_correlation": 0.708,
+      "stress_mean_abs_diff": 0.108
+    },
+    "fuzzy_vs_kalman": {
+      "mood_agreement": 0.637,
+      "stress_correlation": 0.794,
+      "stress_mean_abs_diff": 0.062
+    }
+  },
+  "interventions": {
+    "count": 5,
+    "by_intent": {
+      "AFFIRM": 1,
+      "CHALLENGE": 1,
+      "ENCOURAGE": 3
+    },
+    "mean_recovery": {
+      "weighted": -0.031,
+      "fuzzy": -0.012,
+      "kalman": 0.092
+    },
+    "mean_hr_delta": -0.04
+  }
+}
