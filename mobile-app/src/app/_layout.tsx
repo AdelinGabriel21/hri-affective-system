@@ -1,0 +1,27 @@
+import { Stack } from 'expo-router';
+import { StatusBar } from 'expo-status-bar';
+
+import { ConnectionBadge } from '@/components/ConnectionBadge';
+import { HubProvider } from '@/mqtt/HubProvider';
+import { colors } from '@/theme';
+
+export default function RootLayout() {
+  return (
+    <HubProvider>
+      <StatusBar style="dark" />
+      <Stack
+        screenOptions={{
+          headerRight: () => <ConnectionBadge />,
+          headerShadowVisible: false,
+          headerStyle: { backgroundColor: colors.background },
+          headerTintColor: colors.text,
+          contentStyle: { backgroundColor: colors.background },
+        }}
+      >
+        <Stack.Screen name="index" options={{ title: 'Interview Coach' }} />
+        <Stack.Screen name="start" options={{ title: 'New session' }} />
+        <Stack.Screen name="session" options={{ title: 'Session' }} />
+      </Stack>
+    </HubProvider>
+  );
+}
