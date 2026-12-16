@@ -1,5 +1,6 @@
 # What tools/launcher.py and tools/dashboard.py can start. Paths are relative to the repository, "folder" is where the command runs.
 #
+#   label     name on the dashboard, with `about` next to it
 #   command   the first word "python" means the interpreter of `venv`
 #   venv      that service's own virtual environment; the hub's Python scripts share the Polar one,
 #             because they need the same two packages (paho-mqtt, python-dotenv)
@@ -32,6 +33,7 @@ mock = []
 preflight_args = ["--real"] # fake sensor data counts as a fault
 
 [services.broker]
+label = "Broker (Mosquitto)"
 folder = "hub-server/mosquitto"
 command = ["mosquitto", "-c", "local-test.conf"]
 search = ["C:/Program Files/mosquitto"]
@@ -40,6 +42,7 @@ port = 1883
 color = "gray"
 
 [services.fusion]
+label = "Fusion engine"
 folder = "hub-server/fusion-engine"
 venv = "sensory-inputs/polar-strap/venv"
 command = ["python", "fusion_engine.py"]
@@ -47,6 +50,7 @@ env_file = "hub-server/fusion-engine/.env"
 color = "cyan"
 
 [services.recorder]
+label = "Recorder"
 folder = "hub-server/recorder"
 venv = "sensory-inputs/polar-strap/venv"
 command = ["python", "recorder.py"]
@@ -54,6 +58,7 @@ env_file = "hub-server/recorder/.env"
 color = "blue"
 
 [services.fake_robot]
+label = "Fake robot"
 folder = "hub-server/tools"
 venv = "sensory-inputs/polar-strap/venv"
 command = ["python", "fake_robot.py"]
@@ -62,6 +67,8 @@ env_optional = true
 color = "magenta"
 
 [services.mock]
+label = "Mock generator"
+about = "fakes the chosen sensors"
 folder = "hub-server/mock-simulator"
 venv = "sensory-inputs/polar-strap/venv"
 command = ["python", "mock_generator.py", "--sources", "{mock}"]
@@ -72,6 +79,7 @@ color = "yellow"
 # run.sh reads robot-nao/.env itself (Windows variables do not reach WSL). Ctrl+C does not reach WSL from the
 # launcher either: it would kill the bridge before it can say goodbye, so `stop` sends the same signal inside WSL.
 [services.nao]
+label = "NAO bridge"
 folder = "robot-nao"
 command = ["wsl.exe", "bash", "./run.sh"]
 stop = ["wsl.exe", "--exec", "pkill", "-INT", "-f", "nao_mqtt_bridge.py"]
@@ -80,6 +88,7 @@ setup = "run robot-nao/setup.bat"
 color = "magenta"
 
 [services.cv]
+label = "Computer vision"
 folder = "sensory-inputs/computer-vision"
 venv = "sensory-inputs/computer-vision/venv"
 command = ["python", "vision_affect.py"]
@@ -88,6 +97,7 @@ source = "cv"
 color = "green"
 
 [services.eeg]
+label = "EEG (Crown)"
 folder = "sensory-inputs/eeg-crown"
 command = ["node", "eeg_reader.js"]
 env_file = "sensory-inputs/eeg-crown/.env"
@@ -99,6 +109,8 @@ source = "eeg"
 color = "blue"
 
 [services.polar]
+label = "Polar on this laptop"
+about = "only if the phone can't read it"
 folder = "sensory-inputs/polar-strap"
 venv = "sensory-inputs/polar-strap/venv"
 command = ["python", "polar_reader.py"]

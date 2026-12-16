@@ -110,6 +110,7 @@ class Service:
     port: int | None = None
     stop_command: list[str] | None = None
     max_restarts: int = MAX_RESTARTS
+    log_file: bool = True
     problems: list[str] = field(default_factory=list)  # what is missing on this laptop before it can run
     # stopped, running, external (someone else started it), restarting, stopping, finished, crashed
     state: str = "stopped"
@@ -265,7 +266,8 @@ class Supervisor:
                 return
             service.restarts = 0
             service.lines.clear()
-            (LOG_DIR / f"{service.name}.log").write_text("", encoding="utf-8")
+            if service.log_file:
+                (LOG_DIR / f"{service.name}.log").write_text("", encoding="utf-8")
             if service.port and port_open(service.port):
                 service.state = "external"
                 self.info(f"{service.name}: port {service.port} already answers, using that one")
@@ -290,7 +292,8 @@ class Supervisor:
         service.reader.start()
 
     def _copy_output(self, service: Service, process: subprocess.Popen) -> None:
-        with open(LOG_DIR / f"{service.name}.log", "a", encoding="utf-8") as log:
+        path = LOG_DIR / f"{service.name}.log" if service.log_file else os.devnull
+        with open(path, "a", encoding="utf-8") as log:
             for line in process.stdout:
                 line = line.rstrip()
                 stamped = f"{time.strftime('%H:%M:%S')} {line}"
