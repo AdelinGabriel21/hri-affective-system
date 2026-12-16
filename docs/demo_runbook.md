@@ -1,6 +1,6 @@
-# Demo runbook: initial presentation
+# Demo runbook
 
-How to bring the whole system up, rehearse it, and present it. Every command here was tested on 17 Nov 2026.
+How to bring the whole system up, rehearse it, and present it. Section E is the test plan for the physical NAO.
 
 ## Who runs what
 
@@ -130,12 +130,14 @@ Keep the robot bridge and the hub monitor running; put the monitor next to Chore
    ..\..\sensory-inputs\polar-strap\venv\Scripts\python mock_generator.py
    ```
 
-4. Expected, as tested on 18 Nov: 60 s of `CALM`/`NEUTRAL` while the baseline is recorded. Then `SESSION phase: interview`, the stress episode starts, and stress climbs 0.28 → 0.62 → `STRESSED` within about 5 s. Three seconds later: `HUB -> ROBOT: say [open_arms]`, and the robot opens its arms and says *"Take your time. Let's slow down and take a deep breath before we continue."* That's about 70–75 s after the session started. If you miss it, the next stress episode comes 2 minutes later.
+4. Expected: 60 s of `CALM`/`NEUTRAL` while the baseline is recorded. Then `SESSION phase: interview`: the robot says its intro and asks the first question. The stress episode starts at the same time, so the label changes to `STRESSED` within a few seconds. As soon as the robot has finished speaking, it opens its arms and says *"Take your time. Let's take a deep breath before we continue."* The next stress episode comes 2 minutes later. `session_control.py next_question` (or the app) asks the next question.
 5. **Stop:** Ctrl+C on the mock, then:
 
    ```bash
    ..\..\sensory-inputs\polar-strap\venv\Scripts\python session_control.py stop
    ```
+
+Without a robot or Choregraphe, run `fake_robot.py` in `hub-server/tools` instead of the bridge: the interview only moves on while a robot is connected.
 
 For the research comparison later, `session_control.py start --non-adaptive` starts the same session with a robot that does not react.
 
@@ -168,3 +170,108 @@ Before you start: Choregraphe open with the robot visible, the bridge running, t
 | A source shows `stale` in the `HUB ->` line | That module stopped publishing: check its terminal. |
 | The robot doesn't react in part 2 | Check that the monitor showed `SESSION phase: interview` and `ROBOT status: idle`; wait for the next stress episode (2 min). |
 | University Wi-Fi blocks something | Everything uses port 443 (WSS); fall back to a phone hotspot. The Crown also needs internet. |
+| The app shows "The robot is not connected" | The bridge is down: check its terminal. The interview waits and repeats the question when the robot is back. |
+| `next_question` does nothing | The hub ignores it while the robot speaks. The reason is in `journalctl -u hri-fusion-engine -f`. |
+| A session does not start | The question file is broken or missing. The hub's log says what is wrong; check it with `python interview.py` in `hub-server/fusion-engine`. |
+
+---
+
+## E. Robot test: first interview on the physical NAO
+
+Goal: one adaptive and one non-adaptive interview from intro to closing line, both recorded without gaps.
+
+### E1. Network
+
+| Device | Needs | How |
+| :--- | :--- | :--- |
+| Bridge laptop | The NAO **and** the internet: the broker is reached over `wss`, port 443 | The NAO's network if it has internet. Otherwise Wi-Fi for the NAO, plus a cable or USB tethering for the internet. |
+| Phone | Internet only, its own hotspot is fine | Expo Go loads the app from a laptop: connect the laptop running `npx expo start` to the hotspot, open the app, then leave it open. Once loaded, it only needs the broker. |
+| Sensor and monitor laptops | Internet only | Any network |
+| Server | Nothing to do | Always on |
+
+In `robot-nao/.env` on the bridge laptop, set the robot's address (press the chest button once and it says its IP):
+
+```ini
+NAO_IP="<IP the robot says>"
+NAO_PORT="9559"
+NAO_DEVICE_NAME="nao6"
+```
+
+### E2. Before the first session
+
+On the server, after this branch is merged into `main`:
+
+```bash
+cd /opt/hri-affective-system && sudo git pull && sudo bash hub-server/fusion-engine/install_service.sh
+```
+
+Then install the recorder once: [hub-server/recorder/README.md](../hub-server/recorder/README.md).
+
+At the robot:
+
+- [ ] It stands on a flat floor, with an arm's length of free space around it, and someone stays within reach
+- [ ] Autonomous Life is off (heart button in Choregraphe), otherwise it moves and talks by itself
+- [ ] Its language is English, and the volume is right for the room
+- [ ] Choregraphe's virtual robot and `fake_robot.py` are closed: only one robot may listen to the broker
+
+### E3. Start order
+
+| # | What | Where | It works when |
+| :--- | :--- | :--- | :--- |
+| 1 | Broker and hub | Server: `systemctl status hri-fusion-engine` | `active (running)` and `Connected to broker (Success)` |
+| 2 | Recorder | Server: `journalctl -u hri-recorder -n 3` | `Connected (Success)` |
+| 3 | Hub monitor | `hub-server/tools`: `python hub_monitor.py` | A `HUB ->` line every second |
+| 4 | Robot connection | `robot-nao`: `.\run.bat test` | The robot wakes up |
+| 5 | Robot bridge | `robot-nao`: `.\run.bat`, leave it running | Monitor: `ROBOT status: idle` |
+| 6 | Real sensors, if used | Each module's folder, see B1 | Monitor: that sensor is `ok` |
+| 7 | App | Expo Go on the phone | `Connected`, robot `Ready` |
+
+The mock generator starts later, right after the session, so that its calm first minute is the baseline. If a real
+sensor is running, mock only the others, for example `python mock_generator.py --sources eeg,cv`.
+
+### E4. Session 1: adaptive
+
+1. App: **Start a session** → **Start**. Then start the mock generator.
+2. After 60 s the robot says the intro and asks question 1. Check:
+   - [ ] The app shows "Question 1 of 6" with the text the robot is saying
+   - [ ] **Next question** is disabled while the robot speaks, and works once it is done
+   - [ ] The robot never starts a sentence before the previous one is finished
+3. Answer each question for about 20 s, then press **Next question**.
+   - [ ] The robot steps in at least once during a stress episode (with the mock: right after the interview starts, then every 2 minutes), and never twice within 30 s
+4. After question 6, press **Finish the interview**.
+   - [ ] The robot says the whole closing line, and only then the app shows "Session finished"
+5. Write down the session ID from the app. Stop the mock generator.
+
+### E5. Session 2: non-adaptive
+
+The app always starts adaptive sessions, so start this one from `hub-server/tools`:
+
+```bash
+python session_control.py start --non-adaptive
+```
+
+Start the mock generator again, and tap **Open the running session** in the app. Same steps as before, but:
+
+- [ ] The robot only says the intro, the questions and the closing line, even during a stress episode
+
+Do a short third session to test the emergency case: press **Stop the session** while the robot is speaking.
+
+- [ ] The robot falls silent right away and returns to its standing pose
+
+### E6. Check the recordings
+
+On the server, in `/opt/hri-affective-system/hub-server/recorder`:
+
+```bash
+venv/bin/python summarize.py
+venv/bin/python summarize.py <session_id>
+```
+
+For both sessions:
+
+- [ ] `Finished` has a time, and `Duration` matches what you saw
+- [ ] `robot/command` is 8 for the non-adaptive session (intro, 6 questions, closing), and 8 plus the interventions for the adaptive one
+- [ ] Every sensor you used has messages
+- [ ] No gaps in `affect/state`
+
+If something looks wrong, note the time: `journalctl -u hri-fusion-engine --since "14:30"` shows what the hub did.
