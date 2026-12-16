@@ -60,5 +60,5 @@ function describe({ data, reason }: PolarPacket): string {
   if (data) return data.rmssd_ms === null ? 'Connected to this phone' : `Connected to this phone, RMSSD ${data.rmssd_ms.toFixed(0)} ms`;
   if (reason.includes('skin contact') || reason.includes('armband off')) return 'Put the armband on, snug against the skin';
   if (reason.includes('poor signal') || reason.includes('disagrees')) return 'Keep your arm still for a moment';
-  return 'Connected, waiting for the heart rate';
+  return 'Waiting for the heart rate. The armband must sit snug on your arm';
 }
