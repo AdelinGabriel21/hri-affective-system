@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Run the NAO bridge or one of the tests with the project's venv.
 #   bash run.sh          start the bridge
+#   bash run.sh check    speech, every animation and stop, one after the other (check_robot.py)
 #   bash run.sh test     only check the connection to the robot (test.py)
 #   bash run.sh send     send a test command over MQTT (test_send_command.py)
 # On Windows, run.bat runs this inside WSL for you.
@@ -24,7 +25,7 @@ if [ -z "$(env_value NAO_PORT)" ] && [[ "${NAO_IP_CONF:-127.0.0.1}" =~ ^(127\.0\
     # The Windows call occasionally returns nothing, so retry a few times
     PORT=""
     for _ in 1 2 3; do
-        PORT=$(powershell.exe -NoProfile -Command '$p = Get-Process naoqi-bin -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { (Get-NetTCPConnection -State Listen -OwningProcess $p.Id -ErrorAction SilentlyContinue | Select-Object -First 1).LocalPort }' < /dev/null | tr -d '\r')
+        PORT=$(powershell.exe -NoProfile -Command '$p = Get-Process naoqi-bin -ErrorAction SilentlyContinue | Select-Object -First 1; if ($p) { (Get-NetTCPConnection -State Listen -OwningProcess $p.Id -ErrorAction SilentlyContinue | Select-Object -First 1).LocalPort }' < /dev/null | tr -d '\r') || true
         [ -n "$PORT" ] && break
         sleep 1
     done
@@ -64,7 +65,8 @@ fi
 
 case "${1:-bridge}" in
     bridge) exec venv/bin/python nao_mqtt_bridge.py ;;
+    check)  exec venv/bin/python check_robot.py ;;
     test)   exec venv/bin/python test.py ;;
     send)   exec venv/bin/python test_send_command.py ;;
-    *)      echo "Usage: run.sh [bridge|test|send]"; exit 2 ;;
+    *)      echo "Usage: run.sh [bridge|check|test|send]"; exit 2 ;;
 esac

@@ -17,10 +17,15 @@ ROBOT_NAME = os.getenv("NAO_DEVICE_NAME", "nao_virtual")
 # Configuratie MQTT
 MQTT_HOST = os.getenv("MQTT_HOST", "hri.thecraceatree.com")
 MQTT_PORT = int(os.getenv("MQTT_PORT", "443"))
+MQTT_USERNAME = os.getenv("MQTT_USERNAME") or None
+MQTT_PASSWORD = os.getenv("MQTT_PASSWORD") or None
 
 TOPIC_COMMAND = "robot/command"
 TOPIC_STATUS = "robot/status"
 TOPIC_SESSION = "session/state"
+
+# Etichetele din contract pe care le stie execute_animation (check_robot.py le incearca pe toate)
+ANIMATION_TAGS = ("idle", "nod", "explain", "open_arms")
 
 
 def build_status_envelope(state_str, last_cmd_id, envelope_status="ok"):
@@ -137,6 +142,7 @@ class NaoBridge:
             self.set_eyes_color("white")
 
         else:
+            print(f"[ANIM] Eticheta necunoscuta: {animation_tag}")
             self.posture.goToPosture("StandInit", 0.4)
 
     def _sleep_interruptible(self, duration):
@@ -157,6 +163,20 @@ class NaoBridge:
         self.set_eyes_color("white")
         self.publish_status("idle")
 
+    def run_command(self, envelope):
+        """handle_command, dar o eroare NAOqi nu lasa robotul pe "speaking": hub-ul ar astepta 60 s dupa "idle"."""
+        try:
+            self.handle_command(envelope)
+        except Exception as e:
+            print(f"[EROARE COMANDA]: {e}")
+            if self.session.isConnected():
+                self.publish_status("idle")
+                return
+            # Robotul nu mai raspunde: "offline" (hub-ul repeta intrebarea), apoi launcher-ul reporneste bridge-ul
+            self.publish_status("offline")
+            time.sleep(1)  # timp sa plece mesajul
+            os._exit(1)
+
     def handle_command(self, envelope):
         if envelope.get("status") != "ok" or not envelope.get("data"):
             return
@@ -168,14 +188,15 @@ class NaoBridge:
         animation = data.get("animation")
         speech_rate = data.get("speech_rate")
 
-        self.last_command_id = cmd_id
-
         if action == "stop":
+            self.last_command_id = cmd_id
             print(f"[CMD {cmd_id}] STOP primit!")
             self.stop_all_actions()
             return
 
         with self.lock:
+            # Abia acum: cat timp asteapta dupa comanda dinainte, "idle" trebuie sa poarte id-ul aceleia
+            self.last_command_id = cmd_id
             self.abort_flag.clear()
 
             if action == "say":
@@ -241,6 +262,8 @@ def main():
 
     if MQTT_PORT == 443:
         mqtt_client.tls_set()
+    if MQTT_USERNAME:
+        mqtt_client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
 
     lwt_payload = json.dumps(build_status_envelope("offline", None, envelope_status="ok"))
     mqtt_client.will_set(TOPIC_STATUS, payload=lwt_payload, qos=1, retain=True)
@@ -258,7 +281,7 @@ def main():
                 return
             if msg.topic == TOPIC_COMMAND:
                 threading.Thread(
-                    target=bridge.handle_command, args=(envelope,), daemon=True
+                    target=bridge.run_command, args=(envelope,), daemon=True
                 ).start()
             elif msg.topic == TOPIC_SESSION:
                 bridge.handle_session_state(envelope)
