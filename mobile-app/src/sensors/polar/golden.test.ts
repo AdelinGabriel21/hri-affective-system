@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { PolarState, type PolarData, type PolarPacket } from './polarState.ts';
+import type { PolarData } from '../../mqtt/contract.ts';
+import { PolarState, type PolarPacket } from './polarState.ts';
 import { parseStartPpiResponse } from './protocol.ts';
 
 type Event =

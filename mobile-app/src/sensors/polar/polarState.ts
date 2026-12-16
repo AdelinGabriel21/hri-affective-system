@@ -3,6 +3,7 @@
 // Port of sensory-inputs/polar-strap/polar_reader.py; keep both in step (golden.test.ts compares them).
 // All times are seconds, as in the Python reader.
 
+import type { PolarData } from '../../mqtt/contract.ts';
 import { parseHrMeasurement, parsePmdPpi, type Beat } from './protocol.ts';
 
 /** No HR notification for this long -> no_signal (in PPI mode it comes every ~5 s, sometimes 7+ s) */
@@ -33,13 +34,6 @@ const MAX_HR_DISAGREEMENT_BPM = 15;
 const MAX_PPI_VS_SENSOR_BPM = 20;
 /** Fewer clean beats than this in the last HR_RECENT_SECONDS -> poor signal */
 const MIN_RECENT_CLEAN_FRACTION = 0.5;
-
-export interface PolarData {
-  hr_bpm: number;
-  rr_ms: number[] | null;
-  rmssd_ms: number | null;
-  contact: boolean | null;
-}
 
 export type HrSource = 'ppi' | 'sensor';
 
