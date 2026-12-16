@@ -50,7 +50,7 @@ This is the single source of truth for every message on the broker. If your code
 
 | Topic | Publisher | Subscribers | Rate | QoS | Retained |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `telemetry/polar` | Polar reader | hub | 1 Hz | 0 | no |
+| `telemetry/polar` | app (armband on the phone) or laptop Polar reader, never both | hub | 1 Hz | 0 | no |
 | `telemetry/eeg` | Crown reader | hub | 1 Hz | 0 | no |
 | `telemetry/cv` | Vision module | hub | 2–4 Hz | 0 | no |
 | `affect/state` | hub (fusion) | app, recorder | 1 Hz | 0 | no |
