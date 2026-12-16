@@ -1,0 +1,13 @@
+{
+  "title": "Junior software developer",
+  "intro": "Hello, I am NAO. Thank you for coming. Today we practise a job interview for a junior software developer position. Take your time with every answer.",
+  "questions": [
+    "Let's begin. Please tell me a little about yourself.",
+    "Tell me about a software project you are proud of. What was your part in it?",
+    "Describe a difficult bug you had to find. How did you solve it?",
+    "How do you make sure that your code is easy for others to understand?",
+    "Tell me about a time when you disagreed with someone in your team. What did you do?",
+    "Why would you like to work as a software developer, and what do you want to learn next?"
+  ],
+  "closing": "That was my last question. Thank you for the interview. You can relax now."
+}

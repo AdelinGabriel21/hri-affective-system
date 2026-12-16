@@ -12,6 +12,9 @@ to each session, always the one that has driven the fewest sessions so far, so t
 reactions can be compared between sessions (A/B test). Everything is stored per run in
 COMPARISON_DIR/<run_id>/, see comparison_logger.py; compare_sessions.py builds the overview.
 
+A session also runs the interview (interview.py): after the baseline the robot says the intro and
+asks the first question, next_question moves on, and the closing line ends the session.
+
 Subscribes: telemetry/#, robot/status, session/control
 Publishes:  affect/state, affect/compare, affect/intervention_eval, robot/command, session/state
 """
@@ -32,6 +35,7 @@ from comparison_logger import ComparisonLogger, completed_runs_by_driver
 from fusion_strategies import (
     STRATEGIES, KalmanFusion, PolicyGate, Reading, classify_circumplex, clamp, stress_index,
 )
+from interview import InterviewFlow, Line, RobotLink, Script, load_script
 
 load_dotenv()
 
@@ -48,6 +52,7 @@ SOURCES = ("polar", "eeg", "cv")
 TICK_SECONDS = 1.0
 STALE_SECONDS = 3.0
 BASELINE_SECONDS = float(os.getenv("BASELINE_SECONDS", 60))
+INTERVENTION_COOLDOWN_SEC = 30.0   # at most one adaptive intervention in this time
 POST_INTERVENTION_DELAY_SEC = 12.0
 FAA_SCALE = 0.2               # fallback for FAA before the baseline exists
 
@@ -66,6 +71,8 @@ POLICY = {
     "calm_confident": ("CHALLENGE", "Great composure. Let's try a deeper technical follow-up question.", "explain", 1.0),
     "joy":            ("AFFIRM", "I like your enthusiasm! Let's keep that momentum going.", "nod", 1.0),
 }
+# Interview lines: animation tag per kind, spoken at normal speed
+LINE_ANIMATION = {"intro": "open_arms", "question": "explain", "closing": "nod"}
 CONTRACT_LABEL = {"stressed": "stressed", "calm_confident": "calm"}  # everything else -> neutral
 
 
@@ -197,7 +204,7 @@ def sensor_confidence(source, data):
 class Run:
     """One session (started by the app) or one demo run (engine started without a session)."""
 
-    def __init__(self, kind, driver, interview_type=None, adaptive=True):
+    def __init__(self, kind, driver, interview_type=None, adaptive=True, script: Script | None = None):
         stamp = f"{datetime.now():%Y-%m-%dT%H-%M-%S}_{uuid.uuid4().hex[:4]}"
         self.run_id = stamp if kind == "session" else f"demo_{stamp}"
         self.kind = kind
@@ -205,11 +212,11 @@ class Run:
         self.interview_type = interview_type
         self.adaptive = adaptive
         self.phase = "baseline"
-        self.question_index = 0
+        self.flow = InterviewFlow(script) if script else None   # None for demo runs
         self.started_at = clock()
         self.baseline = Baseline()
         self.strategies = make_strategies()
-        self.gates = {name: PolicyGate() for name in self.strategies}
+        self.gates = {name: PolicyGate(cooldown=INTERVENTION_COOLDOWN_SEC) for name in self.strategies}
         self.pending_eval = None
         self.noise = {}
         self.logger = ComparisonLogger(COMPARISON_DIR, self.run_id, {
@@ -223,13 +230,17 @@ class Run:
             "baseline_seconds": BASELINE_SECONDS,
         }, self.strategies, TICK_SECONDS)
 
+    @property
+    def question_index(self):
+        return self.flow.index if self.flow else 0
+
 
 # Shared state, touched by the MQTT network thread and the tick loop
 lock = threading.Lock()
 sources = {s: {"status": "missing", "data": None, "last_seen": 0.0, "confidence": 0.0} for s in SOURCES}
 run = None
 last_session = None           # session/state of the last finished session
-robot_state = "offline"
+robot = RobotLink()
 command_counter = 0
 last_tick_time = 0.0
 warned_topics = set()
@@ -243,11 +254,11 @@ def pick_driver():
     return random.choice([m for m in AB_METHODS if counts.get(m, 0) == fewest])
 
 
-def start_run(kind, interview_type=None, adaptive=True):
+def start_run(kind, interview_type=None, adaptive=True, script: Script | None = None):
     global run
     if run is not None:
         finish_run()
-    run = Run(kind, pick_driver(), interview_type, adaptive)
+    run = Run(kind, pick_driver(), interview_type, adaptive, script)
     print(f"[RUN] Started {run.run_id} | driver={run.driver} (mode {FUSION_DRIVER}) | "
           f"adaptive={adaptive} | collecting {BASELINE_SECONDS:.0f}s baseline...")
 
@@ -259,7 +270,7 @@ def finish_run():
     run.phase = "finished"
     summary = run.logger.close({
         "ended_at": datetime.now().isoformat(timespec="seconds"),
-        "question_count": run.question_index,
+        "questions_asked": run.question_index + 1 if run.flow and run.flow.started else 0,
         "sensor_noise": run.noise,
     })
     print(f"[RUN] Finished {run.run_id} -> {run.logger.dir}")
@@ -283,12 +294,13 @@ def session_state():
     if run is not None and run.kind == "session":
         return {
             "session_id": run.run_id, "phase": run.phase, "interview_type": run.interview_type,
-            "adaptive": run.adaptive, "question_index": run.question_index, "question_count": None,
+            "adaptive": run.adaptive, "question_index": run.flow.index,
+            "question_count": len(run.flow.script.questions), "question_text": run.flow.question_text,
             "fusion_method": run.driver,
         }
     return last_session or {
         "session_id": None, "phase": "idle", "interview_type": None,
-        "adaptive": None, "question_index": None, "question_count": None,
+        "adaptive": None, "question_index": None, "question_count": None, "question_text": None,
     }
 
 
@@ -296,26 +308,80 @@ def publish_session_state(client):
     client.publish("session/state", json.dumps(envelope(session_state())), qos=1, retain=True)
 
 
-def send_robot_command(client, intent, text, animation, speech_rate, mood, confidence, stress_before):
+def send_robot_command(client, action: str, text: str | None = None, animation: str | None = None,
+                       speech_rate: float | None = None, **extra) -> str:
+    """Publish robot/command. `extra` fields are ignored by the bridge, but kept in the recordings."""
     global command_counter
     command_counter += 1
-    data = {
-        "command_id": f"c-{command_counter:04d}",
-        "action": "say",
-        "text": text,
-        "animation": animation,
-        "speech_rate": speech_rate,
-        # extra fields, ignored by the bridge, kept for the app and the recordings
-        "intent": intent,
-        "triggered_by": mood,
-        "confidence": confidence,
-        "stress_before": stress_before,
-        "fusion_method": run.driver,
-        "session_id": run.run_id if run.kind == "session" else None,
-    }
-    print(f"[DECISION] {run.driver}: {mood} ({confidence}) -> {intent} {data['command_id']}")
-    client.publish("robot/command", json.dumps(envelope(data)), qos=1)
-    return data["command_id"]
+    command_id = f"c-{command_counter:04d}"
+    client.publish("robot/command", json.dumps(envelope({
+        "command_id": command_id, "action": action, "text": text,
+        "animation": animation, "speech_rate": speech_rate,
+        "session_id": run.run_id if run is not None and run.kind == "session" else None,
+        **extra,
+    })), qos=1)
+    return command_id
+
+
+# --------------------------------------------------------------------------- interview flow
+
+def advance_interview(client) -> None:
+    """Let the robot say its next line once it is free; end the session after the closing line."""
+    if run is None or run.flow is None or run.phase != "interview" or not robot.ready:
+        return
+    if run.flow.done:
+        # Only now: the bridge silences the robot when it sees "finished"
+        finish_session(client)
+        return
+    line = run.flow.take_line()
+    if line is not None:
+        say_line(client, line)
+
+
+def say_line(client, line: Line) -> None:
+    command_id = send_robot_command(client, "say", line.text, LINE_ANIMATION[line.kind], 1.0,
+                                    intent=line.kind.upper(), question_index=line.index)
+    robot.sent(command_id, line, clock())
+    label = line.kind if line.index is None else f"question {line.index + 1}/{len(run.flow.script.questions)}"
+    print(f"[INTERVIEW] {label} {command_id}: {line.text}")
+    publish_session_state(client)
+
+
+def next_question(client) -> None:
+    if run.phase != "interview" or not run.flow.waiting_for_answer:
+        print("[INTERVIEW] Ignoring next_question: no question is open right now")
+    elif not robot.ready:
+        print(f"[INTERVIEW] Ignoring next_question: the robot is not idle ({robot.state})")
+    else:
+        run.flow.advance()
+        advance_interview(client)
+
+
+def finish_session(client) -> None:
+    global last_session
+    run.flow.question_text = None
+    last_session = dict(session_state(), phase="finished")
+    finish_run()
+    publish_session_state(client)
+
+
+def start_session(client, interview_type: str | None, adaptive: bool) -> None:
+    try:
+        script = load_script(interview_type)
+    except (OSError, ValueError) as e:
+        print(f"[SESSION] Not started: {e}")
+        return
+    if run is not None and run.kind == "session":
+        stop_session(client)  # so the old session also gets its "finished"
+    start_run("session", interview_type, adaptive, script)
+    publish_session_state(client)
+
+
+def stop_session(client) -> None:
+    print("[SESSION] Stopped")
+    send_robot_command(client, "stop")
+    robot.forget_speech()
+    finish_session(client)
 
 
 # --------------------------------------------------------------------------- MQTT input
@@ -333,26 +399,31 @@ def handle_telemetry(source, packet, now):
         run.baseline.add(source, data, now)
 
 
-def handle_robot_status(packet):
-    global robot_state
-    robot_state = (packet.get("data") or {}).get("state", "offline")
+def handle_robot_status(client, packet):
+    data = packet.get("data") or {}
+    lost_line = robot.on_status(data.get("state", "offline"), data.get("last_command_id"))
+    if lost_line is not None and run is not None and run.flow is not None:
+        print(f"[INTERVIEW] Robot went offline during the {lost_line.kind}")
+        if lost_line.kind == "closing":
+            finish_session(client)
+        else:
+            run.flow.repeat(lost_line)  # said again as soon as the robot is back
+            publish_session_state(client)
+    advance_interview(client)
 
 
 def handle_session_control(client, packet):
-    global run, last_session
     data = packet.get("data") or {}
     command = data.get("command")
+    in_session = run is not None and run.kind == "session"
     if command == "start":
-        start_run("session", data.get("interview_type"), bool(data.get("adaptive", True)))
-    elif command == "stop" and run is not None and run.kind == "session":
-        last_session = dict(session_state(), phase="finished")
-        finish_run()
-    elif command == "next_question" and run is not None and run.kind == "session":
-        run.question_index += 1
+        start_session(client, data.get("interview_type"), bool(data.get("adaptive", True)))
+    elif command == "stop" and in_session:
+        stop_session(client)
+    elif command == "next_question" and in_session:
+        next_question(client)
     else:
         print(f"[SESSION] Ignoring command {command!r}")
-        return
-    publish_session_state(client)
 
 
 def on_connect(client, userdata, flags, reason_code, properties=None):
@@ -377,7 +448,7 @@ def on_message(client, userdata, msg):
             if msg.topic.startswith("telemetry/"):
                 handle_telemetry(msg.topic.split("/", 1)[1], packet, clock())
             elif msg.topic == "robot/status":
-                handle_robot_status(packet)
+                handle_robot_status(client, packet)
             elif msg.topic == "session/control":
                 handle_session_control(client, packet)
     except Exception as e:  # one bad message must not kill the network thread
@@ -452,10 +523,22 @@ def tick(client):
             print(f"[FUSION] Baseline ready. Sensor noise at rest: {run.noise}")
         if run.phase == "baseline" and run.baseline.ready:
             run.phase = "interview"
-            if run.kind == "session":
+            if run.flow is not None:
+                run.flow.begin()
                 publish_session_state(client)
+                if not robot.ready:
+                    print(f"[INTERVIEW] Waiting for the robot ({robot.state})")
 
-        can_act = run.phase == "interview" and bool(inputs) and robot_state not in ("speaking", "moving")
+        lost_command = robot.timed_out(now)
+        if lost_command:
+            print(f"[INTERVIEW] No answer from the robot to {lost_command}, going on without it")
+        advance_interview(client)
+        if run is None:  # the closing line just ended the session
+            return
+
+        # Interventions only while the user answers a question, never on top of the robot's own lines
+        can_act = (run.phase == "interview" and bool(inputs) and robot.ready
+                   and (run.flow is None or run.flow.waiting_for_answer))
         results = {}
         for name, strategy in run.strategies.items():
             v, a, extras = strategy.update(inputs, dt)
@@ -469,10 +552,13 @@ def tick(client):
         driver = results[run.driver]
         if run.pending_eval and now >= run.pending_eval["eval_at"]:
             evaluate_intervention(client, results, now)
-        if driver["would_trigger"] and run.adaptive and run.pending_eval is None:
+        if driver["would_trigger"] and run.kind == "session" and run.adaptive and run.pending_eval is None:
             intent, text, animation, rate = POLICY[driver["mood"]]
-            command_id = send_robot_command(client, intent, text, animation, rate, driver["mood"],
-                                            driver["confidence"], driver["stress"])
+            command_id = send_robot_command(client, "say", text, animation, rate, intent=intent,
+                                            triggered_by=driver["mood"], confidence=driver["confidence"],
+                                            stress_before=driver["stress"], fusion_method=run.driver)
+            robot.sent(command_id, None, now)
+            print(f"[DECISION] {run.driver}: {driver['mood']} ({driver['confidence']}) -> {intent} {command_id}")
             run.pending_eval = {
                 "time": now, "eval_at": now + POST_INTERVENTION_DELAY_SEC, "command_id": command_id,
                 "intent": intent, "mood": driver["mood"], "confidence": driver["confidence"],
@@ -539,7 +625,7 @@ def main():
     client.loop_start()
     print(f"[FUSION] Strategies: {list(STRATEGIES)} | driver mode: {FUSION_DRIVER} | saving to {COMPARISON_DIR}")
     with lock:
-        start_run("demo")  # until the app starts a session, so the loop can be demoed
+        start_run("demo")  # until the app starts a session: affect/state is live, the robot stays quiet
     try:
         while True:
             tick(client)
