@@ -1,0 +1,18 @@
+# Installation: README.md. Paths assume the repo is in /opt/hri-affective-system.
+[Unit]
+Description=HRI session recorder (all contract topics -> SQLite)
+Wants=network-online.target
+After=network-online.target mosquitto.service
+
+[Service]
+WorkingDirectory=/opt/hri-affective-system/hub-server/recorder
+ExecStart=/opt/hri-affective-system/hub-server/recorder/venv/bin/python recorder.py
+Environment=PYTHONUNBUFFERED=1
+# Creates /var/lib/hri-recorder, readable by root only (the recordings are biometric data)
+StateDirectory=hri-recorder
+StateDirectoryMode=0700
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
