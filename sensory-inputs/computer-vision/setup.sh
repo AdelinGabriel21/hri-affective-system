@@ -40,6 +40,7 @@ MQTT_HOST="hri.thecraceatree.com"
 MQTT_PORT=443
 MQTT_TOPIC="telemetry/cv"
 CAMERA_INDEX=0
+# GAZE_ON_TARGET=false
 EOF
 fi
 
