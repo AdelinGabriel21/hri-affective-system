@@ -2,11 +2,39 @@
 
 How to bring the whole system up, rehearse it, and present it. Section E is the test plan for the physical NAO.
 
+## Quick start: the launcher
+
+One command starts several services, from the repository folder (Python 3.11 or newer, no packages needed):
+
+```bash
+python tools/launcher.py check        # preflight: is everything sending?
+python tools/launcher.py robot        # real run: NAO bridge, computer vision, EEG
+python tools/launcher.py dev          # practice: fake sensors and robot, hub and recorder on this laptop
+```
+
+**Ctrl+C** stops everything the launcher started. A service that crashes is restarted after 3 s, at most 3 times.
+The output of each one is also in `logs/<service>.log`.
+
+| To | Add |
+| :--- | :--- |
+| Run only your own module | `robot --only cv` (several: `--only nao,cv`) |
+| Leave one out | `robot --except eeg` |
+| Fake a sensor; its real reader is left out | `robot --mock eeg` |
+| Read the Polar on the laptop, if the phone can't | `robot --with polar`, and press **Disconnect** on the Polar card in the app |
+
+**Before every session**, run `check`. It listens for 5 s and lists the hub, `session/state`, `robot/status` and each
+sensor with its status. Go on when it says `Ready for a session.` It also notices two senders on one sensor topic, and
+a second fusion engine. `check dev` does the same for the local broker.
+
+**Once per laptop:** each module's own setup (step A3). `dev` also needs a local broker, because the server's fusion
+engine already uses the public one: `winget install EclipseFoundation.Mosquitto`. If something is missing, the launcher
+says what and starts nothing. Services, folders and interpreters are listed in `tools/services.toml`.
+
 ## Who runs what
 
 | Person | Laptop runs | Folder |
 | :--- | :--- | :--- |
-| Adelin | Polar reader, hub monitor, session control, mock generator. **Goes on the projector.** | `sensory-inputs/polar-strap`, `hub-server/tools`, `hub-server/mock-simulator` |
+| Adelin | Polar through the app on the phone (laptop Polar reader as fallback), hub monitor, session control, mock generator. **Goes on the projector.** | `sensory-inputs/polar-strap`, `hub-server/tools`, `hub-server/mock-simulator` |
 | Alisa | Choregraphe + robot bridge (on the projector laptop, so the robot is visible) | `robot-nao` |
 | Andreea | Computer vision (webcam window) | `sensory-inputs/computer-vision` |
 | Diana | Neurosity Crown reader | `sensory-inputs/eeg-crown` |
@@ -89,7 +117,7 @@ Screen-record the whole rehearsal. It's the backup if the live demo fails.
 
 | Who | Command (in the module folder) | It works when |
 | :--- | :--- | :--- |
-| Adelin | `venv\Scripts\python polar_reader.py` | `HR .. bpm (ppi)` lines after about 25 s, RMSSD a number after about 1 minute |
+| Adelin | App on the phone: **Connect to this phone** on the Polar card. Fallback, never at the same time: `venv\Scripts\python polar_reader.py` | Heart rate within seconds, RMSSD after about 1 minute |
 | Andreea | `venv\Scripts\python vision_affect.py` | The webcam window shows the emotion and valence/arousal; `NO FACE` when you leave |
 | Diana | `.venv\Scripts\python eeg_reader.py` | `FAA: .. Calm: .. Focus: ..` lines. An empty `NEUROSITY_DEVICE_ID` in `.env` runs it in mock mode |
 | Alisa | Open Choregraphe and wait for the 3D robot, then `.\run.bat` | `Conectat cu succes la NAOqi!`, then `Conectat la broker` |
@@ -160,8 +188,9 @@ Before you start: Choregraphe open with the robot visible, the bridge running, t
 
 | Symptom | Fix |
 | :--- | :--- |
-| Polar: `No Bluetooth devices seen at all` | Win + A → Bluetooth off, wait 5 s, on. |
-| Polar: `Not found among N nearby devices` | Close Polar Flow/Beat on your phone; check that the armband is on. |
+| App: `The armband does not answer` or `No Polar armband found` | It accepts only one connection: stop the laptop reader and close Polar Flow/Beat. Then switch the armband off and on. |
+| Laptop Polar: `No Bluetooth devices seen at all` | Win + A → Bluetooth off, wait 5 s, on. |
+| Laptop Polar: `Not found among N nearby devices` | Close Polar Flow/Beat on your phone; check that the armband is on. |
 | Choregraphe stuck on "loading 3D modules" | Task Manager: end every `choregraphe-bin`, `choregraphe_launcher`, `naoqi-bin`, `naoqi-service`, then reopen. |
 | Robot: `virtual robot is not running` | Choregraphe isn't open yet, or is still loading. |
 | Robot: `Future canceled` | You ran Python directly; use `.\run.bat`. |
@@ -185,7 +214,7 @@ Goal: one adaptive and one non-adaptive interview from intro to closing line, bo
 | Device | Needs | How |
 | :--- | :--- | :--- |
 | Bridge laptop | The NAO **and** the internet: the broker is reached over `wss`, port 443 | The NAO's network if it has internet. Otherwise Wi-Fi for the NAO, plus a cable or USB tethering for the internet. |
-| Phone | Internet only, its own hotspot is fine | Expo Go loads the app from a laptop: connect the laptop running `npx expo start` to the hotspot, open the app, then leave it open. Once loaded, it only needs the broker. |
+| Phone | Internet only, its own hotspot is fine | Install the release APK ([mobile-app/README.md](../mobile-app/README.md#release-apk)): it runs without a laptop. |
 | Sensor and monitor laptops | Internet only | Any network |
 | Server | Nothing to do | Always on |
 
@@ -223,8 +252,9 @@ At the robot:
 | 3 | Hub monitor | `hub-server/tools`: `python hub_monitor.py` | A `HUB ->` line every second |
 | 4 | Robot connection | `robot-nao`: `.\run.bat test` | The robot wakes up |
 | 5 | Robot bridge | `robot-nao`: `.\run.bat`, leave it running | Monitor: `ROBOT status: idle` |
-| 6 | Real sensors, if used | Each module's folder, see B1 | Monitor: that sensor is `ok` |
-| 7 | App | Expo Go on the phone | `Connected`, robot `Ready` |
+| 6 | App, with the armband | Phone: **Connect to this phone** on the Polar card, and leave the app open | `Connected`, robot `Ready`, a live heart rate |
+| 7 | Other real sensors, if used | `python tools/launcher.py robot --only cv,eeg` | Monitor: that sensor is `ok` |
+| 8 | Preflight | `python tools/launcher.py check` | Every part you use is `OK`; sensors you mock later still say `FAIL` |
 
 The mock generator starts later, right after the session, so that its calm first minute is the baseline. If a real
 sensor is running, mock only the others, for example `python mock_generator.py --sources eeg,cv`.
