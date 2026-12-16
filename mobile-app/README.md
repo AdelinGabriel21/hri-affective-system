@@ -34,7 +34,8 @@ A standalone app: no laptop and no Metro. Use it for sessions and demos.
 npx expo run:android --variant release
 ```
 
-This installs it on the connected phone. The file to share with others is
+The first build takes about 20 minutes, later ones are much faster. It installs the app on the connected phone; the file
+to share with others is
 `android/app/build/outputs/apk/release/app-release.apk`.
 
 - It replaces the development build, because both are the same app. `npx expo run:android` brings that one back.
