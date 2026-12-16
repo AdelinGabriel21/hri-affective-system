@@ -9,6 +9,7 @@ import { useHub } from '@/mqtt/HubProvider';
 import { isHubAlive, isSessionRunning } from '@/mqtt/hubState';
 import { PHASE, ROBOT_STATE, SENSORS, SOURCE_STATUS } from '@/session/labels';
 import { colors, type Tone } from '@/theme';
+import { connectPolarHr } from '@/ble/polarTest';
 
 const UNKNOWN: { status: string; tone: Tone } = { status: 'Unknown', tone: 'neutral' };
 
@@ -55,6 +56,7 @@ export default function HomeScreen() {
         ) : (
           <StatusCard name="Robot" detail={connected ? 'It has not reported yet' : whyUnknown} {...UNKNOWN} />
         )}
+        <Button label="Polar test" onPress={() => router.push('/polar-test')} />
       </ScrollView>
 
       <View style={[styles.footer, { paddingBottom: insets.bottom + 16 }]}>
