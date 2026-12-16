@@ -1,0 +1,106 @@
+# What tools/launcher.py can start. Paths are relative to the repository, "folder" is where the command runs.
+#
+#   command   the first word "python" means the interpreter of `venv`
+#   venv      that service's own virtual environment; the hub's Python scripts share the Polar one,
+#             because they need the same two packages (paho-mqtt, python-dotenv)
+#   env_file  read by the launcher and passed on; variables that are already set win, as with python-dotenv
+#   needs     files or folders that must exist, with `setup` saying how to get them
+#   stop      command that asks the service to stop, if Ctrl+C can't reach it
+#   source    the sensor this service reads; it is left out when that sensor is mocked
+#   port      the service is ready when this port answers; if it already does, the launcher uses what is there.
+#             The others depend on it, so it is stopped last
+
+[profiles.dev]
+about = "everything on this laptop with fake sensors and a fake robot, on a local broker"
+services = ["broker", "fusion", "recorder", "fake_robot", "mock"]
+mock = ["polar", "eeg", "cv"]
+
+# A broker of its own: the server's fusion engine runs on the public one, and two would both command the robot
+[profiles.dev.env]
+MQTT_HOST = "localhost"
+MQTT_PORT = "1883"
+MQTT_USE_WSS = "false"
+COMPARISON_DIR = "{root}/logs/comparisons" # practice runs must not count in the A/B results
+
+[profiles.robot]
+about = "the real sensors and the NAO; fusion engine and recorder run on the server"
+services = ["nao", "cv", "eeg"]
+optional = ["polar"] # only with --with polar: normally the phone sends it
+mock = []
+
+[services.broker]
+folder = "hub-server/mosquitto"
+command = ["mosquitto", "-c", "local-test.conf"]
+search = ["C:/Program Files/mosquitto"]
+setup = "winget install EclipseFoundation.Mosquitto"
+port = 1883
+color = "gray"
+
+[services.fusion]
+folder = "hub-server/fusion-engine"
+venv = "sensory-inputs/polar-strap/venv"
+command = ["python", "fusion_engine.py"]
+env_file = "hub-server/fusion-engine/.env"
+color = "cyan"
+
+[services.recorder]
+folder = "hub-server/recorder"
+venv = "sensory-inputs/polar-strap/venv"
+command = ["python", "recorder.py"]
+env_file = "hub-server/recorder/.env"
+color = "blue"
+
+[services.fake_robot]
+folder = "hub-server/tools"
+venv = "sensory-inputs/polar-strap/venv"
+command = ["python", "fake_robot.py"]
+env_file = "hub-server/tools/.env"
+color = "magenta"
+
+[services.mock]
+folder = "hub-server/mock-simulator"
+venv = "sensory-inputs/polar-strap/venv"
+command = ["python", "mock_generator.py", "--sources", "{mock}"]
+env_file = "hub-server/mock-simulator/.env"
+color = "yellow"
+
+# NAOqi's Python package exists only for Linux, so the bridge runs in WSL, with the venv made by its setup.
+# run.sh reads robot-nao/.env itself (Windows variables do not reach WSL). Ctrl+C does not reach WSL from the
+# launcher either: it would kill the bridge before it can say goodbye, so `stop` sends the same signal inside WSL.
+[services.nao]
+folder = "robot-nao"
+command = ["wsl.exe", "bash", "./run.sh"]
+stop = ["wsl.exe", "--exec", "pkill", "-INT", "-f", "nao_mqtt_bridge.py"]
+needs = ["robot-nao/venv", "robot-nao/.env"]
+setup = "run robot-nao/setup.bat"
+color = "magenta"
+
+[services.cv]
+folder = "sensory-inputs/computer-vision"
+venv = "sensory-inputs/computer-vision/venv"
+command = ["python", "vision_affect.py"]
+env_file = "sensory-inputs/computer-vision/.env"
+source = "cv"
+color = "green"
+
+[services.eeg]
+folder = "sensory-inputs/eeg-crown"
+command = ["node", "eeg_reader.js"]
+env_file = "sensory-inputs/eeg-crown/.env"
+needs = ["sensory-inputs/eeg-crown/node_modules"]
+setup = "npm install in sensory-inputs/eeg-crown"
+source = "eeg"
+color = "blue"
+
+[services.polar]
+folder = "sensory-inputs/polar-strap"
+venv = "sensory-inputs/polar-strap/venv"
+command = ["python", "polar_reader.py"]
+env_file = "sensory-inputs/polar-strap/.env"
+source = "polar"
+color = "red"
+
+# "launcher.py check": runs tools/broker_check.py, which needs paho-mqtt
+[check]
+venv = "sensory-inputs/polar-strap/venv"
+env_file = "hub-server/tools/.env"
