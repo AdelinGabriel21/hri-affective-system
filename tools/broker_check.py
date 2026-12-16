@@ -1,12 +1,18 @@
-"""Preflight: listen to the broker for 5 s and say what is running. Start it with `launcher.py check`.
+"""Preflight: listen to the broker and say what is running.
 
-Exit code 0 if the hub, the robot and all three sensors are ready, otherwise 1.
+    launcher.py check        once, after listening for 5 s; exit code 0 if a session can start
+    broker_check.py --watch  for the dashboard: one JSON line per second, until Ctrl+C
+
+--real: simulated sensor data is a fault (the real robot is used).
 """
+import argparse
 import json
 import os
 import sys
 import time
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import asdict, dataclass, field
+from threading import Lock
 
 import paho.mqtt.client as mqtt
 
@@ -16,118 +22,192 @@ USE_WSS = (os.getenv("MQTT_USE_WSS") or "true").lower() == "true"
 USERNAME = os.getenv("MQTT_USERNAME") or None
 PASSWORD = os.getenv("MQTT_PASSWORD") or None
 
-LISTEN_SECONDS = 5
+WINDOW_SECONDS = 5
 CONNECT_SECONDS = 10
+# Expected messages per second from the contract. Much more means two senders, much less a slow one.
+RATES = {"telemetry/polar": (1, 1), "telemetry/eeg": (1, 1), "telemetry/cv": (2, 4), "affect/state": (1, 1)}
 SENSORS = ("polar", "eeg", "cv")
-TOPICS = ("session/state", "robot/status", "affect/state", *(f"telemetry/{s}" for s in SENSORS))
+TOPICS = ("session/state", "robot/status", *RATES)
+
+OK, WARNING, FAULT = "ok", "warning", "fault"
 
 
 @dataclass
-class Seen:
-    """Messages of one topic."""
-    count: int = 0
-    live: int = 0  # not retained, so the sender is running now
+class Line:
+    name: str
+    level: str
+    text: str
+
+
+@dataclass
+class Topic:
     last: dict = field(default_factory=dict)
-    devices: set[str] = field(default_factory=set)
+    recent: deque[tuple[float, dict]] = field(default_factory=deque)  # live messages of the last seconds
 
 
-def listen() -> dict[str, Seen]:
-    seen = {topic: Seen() for topic in TOPICS}
-    refused = []
+class Monitor:
+    """Connects, keeps reconnecting, and remembers what arrived on each topic."""
 
-    def on_connect(client, userdata, flags, reason_code, properties=None):
+    def __init__(self) -> None:
+        self.topics = {name: Topic() for name in TOPICS}
+        self.problem = "no answer"
+        self.connected_at: float | None = None
+        self.lock = Lock()
+        self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, transport="websockets" if USE_WSS else "tcp")
+        if USE_WSS:
+            self.client.ws_set_options(path="/mqtt")
+            self.client.tls_set()
+        if USERNAME:
+            self.client.username_pw_set(USERNAME, PASSWORD)
+        self.client.reconnect_delay_set(min_delay=1, max_delay=5)
+        self.client.on_connect = self.on_connect
+        self.client.on_disconnect = self.on_disconnect
+        self.client.on_message = self.on_message
+        self.client.connect_async(HOST, PORT, keepalive=15)
+        self.client.loop_start()
+
+    def on_connect(self, client, userdata, flags, reason_code, properties=None) -> None:
         if reason_code.is_failure:
-            refused.append(str(reason_code))
-        else:
-            client.subscribe([(topic, 0) for topic in TOPICS])
+            self.problem = str(reason_code)
+            return
+        with self.lock:  # what was seen before a lost connection says nothing about now
+            self.topics = {name: Topic() for name in TOPICS}
+            self.connected_at = time.monotonic()
+        client.subscribe([(topic, 0) for topic in TOPICS])
 
-    def on_message(client, userdata, msg):
+    def on_disconnect(self, client, userdata, flags, reason_code, properties=None) -> None:
+        self.connected_at = None
+        self.problem = str(reason_code)
+
+    def on_message(self, client, userdata, msg) -> None:
         try:
             message = json.loads(msg.payload)
         except ValueError:
             return
         if not isinstance(message, dict):
             return
-        entry = seen[msg.topic]
-        entry.count += 1
-        entry.live += not msg.retain
-        entry.last = message
-        entry.devices.add(f"{message.get('device')}{' (mock)' if message.get('mock') else ''}")
+        with self.lock:
+            topic = self.topics[msg.topic]
+            topic.last = message
+            if not msg.retain:  # a retained message only proves that the sender ran at some time
+                topic.recent.append((time.monotonic(), message))
 
-    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, transport="websockets" if USE_WSS else "tcp")
-    if USE_WSS:
-        client.ws_set_options(path="/mqtt")
-        client.tls_set()
-    if USERNAME:
-        client.username_pw_set(USERNAME, PASSWORD)
-    client.on_connect = on_connect
-    client.on_message = on_message
-    print(f"Broker {HOST}:{PORT} ... ", end="", flush=True)
-    try:
-        client.connect(HOST, PORT, keepalive=30)
-    except OSError as error:
-        raise SystemExit(f"not reachable ({error})")
-    client.loop_start()
-    deadline = time.monotonic() + CONNECT_SECONDS
-    while not client.is_connected() and not refused and time.monotonic() < deadline:
-        time.sleep(0.05)
-    if not client.is_connected():
-        raise SystemExit(f"no connection ({refused[0] if refused else 'no answer'})")
-    print(f"connected, listening for {LISTEN_SECONDS} s")
-    time.sleep(LISTEN_SECONDS)
-    client.disconnect()
-    client.loop_stop()
-    return seen
+    def report(self, real: bool) -> list[Line]:
+        address = f"{HOST}:{PORT}"
+        if self.connected_at is None:
+            return [Line("broker", FAULT, f"{address} not reachable ({self.problem})")]
+        with self.lock:
+            now = time.monotonic()
+            for topic in self.topics.values():
+                while topic.recent and now - topic.recent[0][0] > WINDOW_SECONDS:
+                    topic.recent.popleft()
+            seconds = min(WINDOW_SECONDS, max(1.0, now - self.connected_at))
+            return [
+                Line("broker", OK, f"{address} connected"),
+                hub_line(self.topics["affect/state"], seconds),
+                session_line(self.topics["session/state"]),
+                robot_line(self.topics["robot/status"]),
+                *(sensor_line(sensor, self.topics[f"telemetry/{sensor}"], seconds, real) for sensor in SENSORS),
+            ]
 
 
-def hub_line(affect: Seen) -> tuple[bool, str]:
-    if not affect.live:
-        return False, "no affect/state: the fusion engine is not running"
-    if len(affect.devices) > 1 or affect.live > 1.6 * LISTEN_SECONDS:
-        return False, f"{affect.live} affect/state in {LISTEN_SECONDS} s: is a second fusion engine running?"
-    return True, "running"
+def rate_fault(name: str, count: int, seconds: float) -> str | None:
+    """Two senders of the same kind have the same device name, but together they send too much."""
+    return "too many messages, is it running twice?" if count > 1.6 * RATES[name][1] * seconds + 1 else None
 
 
-def session_line(session: Seen) -> tuple[bool, str]:
+def hub_line(affect: Topic, seconds: float) -> Line:
+    count = len(affect.recent)
+    if not count:
+        return Line("hub", FAULT, "no affect/state: the fusion engine is not running")
+    if twice := rate_fault("affect/state", count, seconds):
+        return Line("hub", FAULT, f"affect/state {count / seconds:.1f}/s: {twice}")
+    return Line("hub", OK, f"affect/state {count / seconds:.1f}/s")
+
+
+def session_line(session: Topic) -> Line:
     data = session.last.get("data") or {}
     if not data:
-        return False, "no session/state"
+        return Line("session/state", FAULT, "nothing retained: the hub has never published it")
     text = str(data.get("phase"))
-    if data.get("phase") not in ("idle", "finished"):
-        text += f", session {data.get('session_id')}, question {data.get('question_index')}/{data.get('question_count')}"
-    return True, text
+    if data.get("phase") in ("baseline", "interview"):
+        question = data.get("question_index")
+        text += f", session {data.get('session_id')}"
+        text += f", question {question + 1} of {data.get('question_count')}" if isinstance(question, int) else ""
+        text += "" if data.get("adaptive") else ", non-adaptive"
+    return Line("session/state", OK, text)
 
 
-def robot_line(robot: Seen) -> tuple[bool, str]:
+def robot_line(robot: Topic) -> Line:
     data = robot.last.get("data") or {}
     if not data:
-        return False, "never reported"
-    return data.get("state") != "offline", f"{data.get('state')} ({robot.last.get('device')})"
+        return Line("robot/status", FAULT, "never reported")
+    return Line("robot/status", FAULT if data.get("state") == "offline" else OK,
+                f"{data.get('state')} ({robot.last.get('device')})")
 
 
-def sensor_line(sensor: Seen) -> tuple[bool, str]:
-    if not sensor.live:
-        return False, "nothing arrives"
-    status = sensor.last.get("status")
-    text = f"{status}, {sensor.live} messages from {', '.join(sorted(sensor.devices))}"
-    if len(sensor.devices) > 1:
-        return False, f"{text}: more than one sender, stop all but one"
-    return status == "ok", text
+def sensor_line(sensor: str, topic: Topic, seconds: float, real: bool) -> Line:
+    name = f"telemetry/{sensor}"
+    messages = [message for _, message in topic.recent]
+    if not messages:
+        return Line(name, FAULT, "nothing arrives")
+    count = len(messages)
+    devices = sorted({str(m.get("device")) for m in messages})
+    status = messages[-1].get("status")
+    mock = any(m.get("mock") for m in messages)
+    text = f"{status}, {count / seconds:.1f}/s from {' and '.join(devices)}"
+    if len(devices) > 1:
+        return Line(name, FAULT, f"{text}: two senders, stop one of them")
+    if twice := rate_fault(name, count, seconds):
+        return Line(name, FAULT, f"{text}: {twice}")
+    if mock:
+        return Line(name, FAULT if real else OK if status == "ok" else WARNING, f"{text}, SIMULATED (mock: true)")
+    if status not in ("ok", "no_signal", "calibrating"):
+        return Line(name, FAULT, text)
+    if status == "ok" and seconds >= WINDOW_SECONDS and count < RATES[name][0] * seconds / 2:
+        return Line(name, WARNING, f"{text}: slower than it should be")
+    return Line(name, OK if status == "ok" else WARNING, text)
+
+
+def check_once(monitor: Monitor, real: bool) -> int:
+    print(f"Broker {HOST}:{PORT}, listening for {WINDOW_SECONDS} s ...", flush=True)
+    deadline = time.monotonic() + CONNECT_SECONDS
+    while monitor.connected_at is None and time.monotonic() < deadline:
+        time.sleep(0.05)
+    if monitor.connected_at is not None:
+        time.sleep(WINDOW_SECONDS)
+    lines = monitor.report(real)
+    labels = {OK: "OK", WARNING: "WARN", FAULT: "FAIL"}
+    for line in lines:
+        print(f"  {labels[line.level]:<5} {line.name:<16} {line.text}")
+    open_points = [line.name for line in lines if line.level != OK]
+    print("Ready for a session." if not open_points else f"Not ready: {', '.join(open_points)}")
+    return 1 if open_points else 0
+
+
+def watch(monitor: Monitor, real: bool) -> None:
+    time.sleep(2)  # a first report before anything could arrive would be all red
+    while True:
+        print(json.dumps([asdict(line) for line in monitor.report(real)]), flush=True)
+        time.sleep(1)
 
 
 def main() -> int:
-    seen = listen()
-    lines = [
-        ("fusion hub", *hub_line(seen["affect/state"])),
-        ("session/state", *session_line(seen["session/state"])),
-        ("robot/status", *robot_line(seen["robot/status"])),
-        *((f"telemetry/{s}", *sensor_line(seen[f"telemetry/{s}"])) for s in SENSORS),
-    ]
-    for name, ok, text in lines:
-        print(f"  {'OK  ' if ok else 'FAIL'}  {name:<16} {text}")
-    failed = [name for name, ok, _ in lines if not ok]
-    print("Ready for a session." if not failed else f"Not ready: {', '.join(failed)}")
-    return 1 if failed else 0
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--watch", action="store_true")
+    parser.add_argument("--real", action="store_true")
+    args = parser.parse_args()
+    monitor = Monitor()
+    try:
+        if not args.watch:
+            return check_once(monitor, args.real)
+        watch(monitor, args.real)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        monitor.client.disconnect()
+        monitor.client.loop_stop()
+    return 0
 
 
 if __name__ == "__main__":
