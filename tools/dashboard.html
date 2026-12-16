@@ -36,6 +36,7 @@
   .row { border-top: 1px solid var(--line); padding: 10px 0; }
   .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .name { font-weight: 600; }
+  .buttons { display: inline-flex; gap: 8px; }
   .grow { flex: 1; min-width: 8px; }
   .state, .level { font-size: 13px; font-weight: 600; white-space: nowrap; }
   .state::before, .level::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: currentColor; margin-right: 6px; }
@@ -139,8 +140,9 @@ function createRow(service, sensors) {
   const start = button(isTask ? "Run" : "Start", () => act({ action: "start", key, mock: mock() }));
   const stop = button("Stop", () => act({ action: "stop", key }));
   const restart = button("Restart", () => act({ action: "restart", key }));
-  head.append(start, stop);
-  if (!isTask) head.append(restart);
+  const buttons = element("span", "buttons");
+  buttons.append(start, stop, ...(isTask ? [] : [restart]));
+  head.append(buttons);
   const details = element("details"), log = element("pre");
   details.append(element("summary", "", "Log"), log);
   details.ontoggle = refresh;

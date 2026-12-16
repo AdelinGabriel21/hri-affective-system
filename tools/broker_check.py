@@ -129,6 +129,8 @@ def session_line(session: Topic) -> Line:
     data = session.last.get("data") or {}
     if not data:
         return Line("session/state", FAULT, "nothing retained: the hub has never published it")
+    if "question_text" not in data:  # came with the interview flow; without it the robot never asks anything
+        return Line("session/state", FAULT, "the hub is an old version without the interview: update the server")
     text = str(data.get("phase"))
     if data.get("phase") in ("baseline", "interview"):
         question = data.get("question_index")
