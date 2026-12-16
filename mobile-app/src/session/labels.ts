@@ -1,10 +1,9 @@
 import type { RobotState, SensorName, SessionPhase, SourceStatus } from '@/mqtt/contract';
 import type { Tone } from '@/theme';
 
-/** The question bank (story B6) will define the real list; the hub only stores the id for now. */
+/** Every id needs a file in hub-server/fusion-engine/questions, otherwise the hub does not start the session. */
 export const INTERVIEW_TYPES = [
   { id: 'software_junior', name: 'Junior software developer', description: 'Projects, teamwork and basic technical questions' },
-  { id: 'general_hr', name: 'General HR interview', description: 'Motivation, strengths and typical HR questions' },
 ] as const;
 
 export function interviewTypeName(id: string | null): string {

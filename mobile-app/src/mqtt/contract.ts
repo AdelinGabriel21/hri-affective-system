@@ -51,8 +51,9 @@ export interface SessionState {
   adaptive: boolean | null;
   /** 0-based */
   question_index: number | null;
-  /** null until the question bank exists (story B6) */
   question_count: number | null;
+  /** null outside the interview and while the robot says the intro or the closing line */
+  question_text: string | null;
 }
 
 export type SessionCommand =
@@ -120,6 +121,7 @@ function parseSession(d: Json): SessionState {
     adaptive: typeof d.adaptive === 'boolean' ? d.adaptive : null,
     question_index: num(d.question_index),
     question_count: num(d.question_count),
+    question_text: str(d.question_text),
   };
 }
 

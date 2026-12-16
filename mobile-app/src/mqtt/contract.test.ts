@@ -18,6 +18,16 @@ test('session/control start follows the contract', () => {
   });
 });
 
+test('session/state carries the question, and older hubs without question_text still work', () => {
+  const data = { session_id: 's1', phase: 'interview', interview_type: 'software_junior', adaptive: true, question_index: 1, question_count: 6 };
+  const asked = parseHubMessage('session/state', envelope({ ...data, question_text: 'Why?' }));
+  assert.ok(asked?.topic === 'session/state' && asked.envelope.data);
+  assert.equal(asked.envelope.data.question_text, 'Why?');
+  const old = parseHubMessage('session/state', envelope(data));
+  assert.ok(old?.topic === 'session/state' && old.envelope.data);
+  assert.equal(old.envelope.data.question_text, null);
+});
+
 test('session/state keeps a missing question count as null, never 0', () => {
   const m = parseHubMessage(
     'session/state',

@@ -9,7 +9,7 @@ import { DeveloperPanel } from '@/components/DeveloperPanel';
 import { Pill } from '@/components/Pill';
 import { useNow } from '@/components/useNow';
 import { useScreenOn } from '@/components/useScreenOn';
-import type { SessionCommand, SessionState } from '@/mqtt/contract';
+import type { RobotState, SessionCommand, SessionState } from '@/mqtt/contract';
 import { useHub } from '@/mqtt/HubProvider';
 import { isHubAlive, isSessionRunning } from '@/mqtt/hubState';
 import { BASELINE_SECONDS, baselineSecondsLeft } from '@/session/baseline';
@@ -32,7 +32,6 @@ export default function SessionScreen() {
   const session = hub.session;
   const connected = hub.connection === 'connected';
   const robot = connected ? hub.robot : null;
-  const robotBusy = robot?.state === 'speaking' || robot?.state === 'moving';
 
   if (!session || !isSessionRunning(session)) {
     const finished = session?.phase === 'finished';
@@ -42,6 +41,14 @@ export default function SessionScreen() {
           {finished ? 'Session finished' : session ? 'No session is running' : 'Waiting for the server'}
         </Text>
         {finished && <Text style={styles.text}>Well done. You can take off the sensors now.</Text>}
+        {finished && session.session_id && (
+          <View style={styles.card}>
+            <Text style={styles.text}>Session ID</Text>
+            <Text selectable style={styles.sessionId}>
+              {session.session_id}
+            </Text>
+          </View>
+        )}
         <Button label="Back to the start page" onPress={() => router.dismissTo('/')} />
       </View>
     );
@@ -56,8 +63,9 @@ export default function SessionScreen() {
           <Baseline secondsLeft={baselineSecondsLeft(hub.baselineStartedAt, now)} />
         ) : (
           <View style={styles.card}>
-            <Text style={styles.title}>{questionTitle(session)}</Text>
-            <Text style={styles.text}>Answer the robot out loud, in your own time.</Text>
+            <Text style={styles.progress}>{questionTitle(session)}</Text>
+            <Text style={styles.title}>{session.question_text ?? 'Listen to the robot'}</Text>
+            {session.question_text && <Text style={styles.text}>Answer out loud, in your own time.</Text>}
             <View style={styles.robot}>
               <Text style={styles.robotLabel}>Robot</Text>
               {robot ? (
@@ -88,8 +96,8 @@ export default function SessionScreen() {
         {error && <Text style={styles.error}>{error}</Text>}
         {session.phase === 'interview' && (
           <Button
-            label={robotBusy ? 'Wait for the robot' : 'Next question'}
-            disabled={!connected || pending !== null || robotBusy}
+            label={nextLabel(session, robot?.state)}
+            disabled={pending !== null || robot?.state !== 'idle'}
             onPress={() => run({ command: 'next_question' })}
           />
         )}
@@ -122,11 +130,20 @@ function questionTitle({ question_index, question_count }: SessionState): string
   return question_count === null ? `Question ${question_index + 1}` : `Question ${question_index + 1} of ${question_count}`;
 }
 
+/** The hub only accepts "next" while the robot is idle, so the button says why it has to wait. */
+function nextLabel({ question_index, question_count }: SessionState, robot: RobotState | undefined): string {
+  if (robot === undefined || robot === 'offline') return 'The robot is not connected';
+  if (robot !== 'idle') return 'Wait for the robot';
+  const last = question_index !== null && question_index + 1 === question_count;
+  return last ? 'Finish the interview' : 'Next question';
+}
+
 /** Send a command and wait until the hub's session/state reflects it. */
 function useSessionCommand(session: SessionState | null, send: (c: SessionCommand) => Promise<void>) {
   const [pending, setPending] = useState<SessionCommand['command'] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const stateKey = `${session?.session_id}/${session?.phase}/${session?.question_index}`;
+  // question_text too: after the last question only the text changes (the robot says goodbye)
+  const stateKey = `${session?.session_id}/${session?.phase}/${session?.question_index}/${session?.question_text}`;
 
   useEffect(() => setPending(null), [stateKey]);
 
@@ -182,6 +199,8 @@ const styles = StyleSheet.create({
   baseline: { alignItems: 'center', paddingVertical: 32 },
   title: { fontSize: 24, lineHeight: 30, fontWeight: '700', color: colors.text },
   text: { fontSize: 16, lineHeight: 23, color: colors.muted },
+  progress: { fontSize: 15, fontWeight: '600', color: colors.primary },
+  sessionId: { fontSize: 17, fontWeight: '600', color: colors.text },
   countdown: { fontSize: 88, lineHeight: 100, fontWeight: '700', color: colors.primary, fontVariant: ['tabular-nums'] },
   track: { alignSelf: 'stretch', height: 8, borderRadius: 4, backgroundColor: colors.neutralSoft, overflow: 'hidden' },
   fill: { height: 8, borderRadius: 4, backgroundColor: colors.primary },
