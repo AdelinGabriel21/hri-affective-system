@@ -22,14 +22,15 @@ const BUSY: Record<Exclude<ConnectionPhase, 'off' | 'connected'>, { status: stri
 
 /** The Polar can be connected to this phone, or to a laptop: then the card shows what the hub receives. */
 export function PolarCard({ name, hubStatus, whyUnknown }: Props) {
-  const { phase, deviceName, packet, error, connect, disconnect } = usePolar();
+  const { phase, deviceName, packet, charging, error, connect, disconnect } = usePolar();
 
   if (phase === 'connected') {
     const ok = packet?.status === 'ok';
+    const detail = packet ? describe(packet) : 'Connected to this phone';
     return (
       <StatusCard
         name={deviceName ?? name}
-        detail={packet ? describe(packet) : 'Connected to this phone'}
+        detail={charging ? 'Take the armband off the charger and put it on' : detail}
         status={ok ? `${Math.round(packet.data.hr_bpm)} bpm` : 'No signal'}
         tone={ok ? 'good' : 'warning'}
         action={{ label: 'Disconnect', onPress: disconnect }}

@@ -9,9 +9,12 @@ import {
   HR_MEASUREMENT_UUID,
   HR_SERVICE_UUID,
   parseStartPpiResponse,
+  PMD_ALREADY_STARTED,
   PMD_CONTROL_UUID,
   PMD_DATA_UUID,
+  PMD_IN_CHARGER,
   PMD_SERVICE_UUID,
+  PMD_SUCCESS,
   START_PPI,
   STOP_PPI,
 } from './protocol';
@@ -25,6 +28,8 @@ const FIRST_CONNECT_ATTEMPTS = 3;
 /** PPI batches are longer than the default 20 bytes per notification */
 const MTU = 247;
 const STOP_PPI_TIMEOUT_MS = 2_000;
+/** The sensor refused PPI, usually because it is on the charger: ask again after this */
+const PPI_RETRY_MS = 5_000;
 
 let manager: BleManager | undefined; // created on first use: it starts Android's Bluetooth stack
 const ble = () => (manager ??= new BleManager());
@@ -189,21 +194,31 @@ export class PolarConnection {
     });
   }
 
-  /** Ask for beat intervals (PPI). Heart rate keeps working if this fails. */
+  /** Ask for beat intervals (PPI), again and again if refused. Heart rate keeps working without them. */
   private async startPpi(id: string): Promise<Subscription[]> {
-    const subscriptions: Subscription[] = [];
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const subscriptions: Subscription[] = [{ remove: () => clearTimeout(retry) }];
+    const requestPpi = () =>
+      ble().writeCharacteristicWithResponseForDevice(id, PMD_SERVICE_UUID, PMD_CONTROL_UUID, toBase64(START_PPI));
     try {
       // Like Polar's own SDK: listen on both characteristics before sending any command. Android runs
       // Bluetooth operations one after the other, so the write below waits for both subscriptions.
       subscriptions.push(
         this.monitor(id, PMD_SERVICE_UUID, PMD_CONTROL_UUID, (bytes) => {
           const code = parseStartPpiResponse(bytes);
-          if (code === 0) console.log('[POLAR] PPI requested; the first intervals usually take ~25 s.');
-          else if (code !== null) console.warn(`[POLAR] PPI start refused, PMD error code ${code}`);
+          if (code === null) return;
+          this.listener.onCharging(code === PMD_IN_CHARGER);
+          if (code === PMD_SUCCESS || code === PMD_ALREADY_STARTED) {
+            console.log('[POLAR] PPI requested; the first intervals usually take ~25 s.');
+          } else {
+            console.log(`[POLAR] PPI start refused, PMD error code ${code}`);
+            clearTimeout(retry);
+            retry = setTimeout(() => requestPpi().catch(ignore), PPI_RETRY_MS);
+          }
         }),
         this.monitor(id, PMD_SERVICE_UUID, PMD_DATA_UUID, this.listener.onPpi),
       );
-      await ble().writeCharacteristicWithResponseForDevice(id, PMD_SERVICE_UUID, PMD_CONTROL_UUID, toBase64(START_PPI));
+      await requestPpi();
     } catch (error) {
       console.warn('[POLAR] Could not start PPI, heart rate only:', error instanceof Error ? error.message : error);
     }

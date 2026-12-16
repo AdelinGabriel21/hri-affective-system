@@ -10,6 +10,8 @@ export interface PolarListener {
   onPhase: (phase: ConnectionPhase, device: PolarDevice | null) => void;
   onConnected: () => void;
   onDisconnected: () => void;
+  /** The armband measures nothing while it sits on the charger */
+  onCharging: (charging: boolean) => void;
   onHr: (bytes: Uint8Array) => void;
   onPpi: (bytes: Uint8Array) => void;
 }

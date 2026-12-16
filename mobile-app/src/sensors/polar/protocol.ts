@@ -14,6 +14,11 @@ const PMD_OP_STOP = 0x03;
 const PMD_RESPONSE_CODE = 0xf0;
 const PPI_SAMPLE_BYTES = 6;
 
+/** Answers to the start command, from PmdControlPointResponse in polar-ble-sdk */
+export const PMD_SUCCESS = 0;
+export const PMD_ALREADY_STARTED = 6;
+export const PMD_IN_CHARGER = 13;
+
 export const START_PPI = Uint8Array.of(PMD_OP_START, PMD_TYPE_PPI);
 export const STOP_PPI = Uint8Array.of(PMD_OP_STOP, PMD_TYPE_PPI);
 
@@ -100,7 +105,7 @@ export function parsePmdPpi(data: Uint8Array): Beat[] | null {
   return beats;
 }
 
-/** The sensor's answer to START_PPI: 0 = started, otherwise a PMD error code; null for other messages. */
+/** The sensor's answer to START_PPI (a PMD_... code); null for other messages. */
 export function parseStartPpiResponse(data: Uint8Array): number | null {
   // [0xF0, echoed op code, measurement type, error code, ...]
   const isResponse = data.length >= 4 && data[0] === PMD_RESPONSE_CODE && data[1] === PMD_OP_START;
