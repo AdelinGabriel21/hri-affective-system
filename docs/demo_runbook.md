@@ -1,10 +1,23 @@
 # Demo runbook
 
-How to bring the whole system up, rehearse it, and present it. Section E is the test plan for the physical NAO.
+How to bring the whole system up, rehearse it, and present it. **Interview on the physical NAO: go to section E.**
 
-## Quick start: the launcher
+## Quick start: the dashboard
 
-One command starts several services, from the repository folder (Python 3.11 or newer, no packages needed):
+Double-click `tools\dashboard.bat` (Python 3.11 or newer, no packages needed). It opens http://127.0.0.1:8765, with:
+
+- **Start robot profile** (NAO bridge, computer vision, EEG), **Start dev profile** (practice with fake sensors and a
+  fake robot, all on this laptop) and **Stop all**
+- Start, Stop, Restart and the log of every service
+- a live **Preflight**: green is fine, yellow needs a look, red must be fixed before a session
+- **Check robot** and **Run preflight**
+
+Keep its black window open: closing it ends everything it started. To stop cleanly, so that the robot sits down first,
+press **Stop all** before you close it.
+
+## The same from a terminal: the launcher
+
+From the repository folder:
 
 ```bash
 python tools/launcher.py check        # preflight: is everything sending?
@@ -22,13 +35,12 @@ The output of each one is also in `logs/<service>.log`.
 | Fake a sensor; its real reader is left out | `robot --mock eeg` |
 | Read the Polar on the laptop, if the phone can't | `robot --with polar`, and press **Disconnect** on the Polar card in the app |
 
-**Before every session**, run `check`. It listens for 5 s and lists the hub, `session/state`, `robot/status` and each
-sensor with its status. Go on when it says `Ready for a session.` It also notices two senders on one sensor topic, and
-a second fusion engine. `check dev` does the same for the local broker.
+`check` is the dashboard's preflight, once: go on when it says `Ready for a session.` It also notices two senders of one
+sensor, simulated data, a second fusion engine and an outdated hub. `check dev` does the same for the local broker.
 
 **Once per laptop:** each module's own setup (step A3). `dev` also needs a local broker, because the server's fusion
 engine already uses the public one: `winget install EclipseFoundation.Mosquitto`. If something is missing, the launcher
-says what and starts nothing. Services, folders and interpreters are listed in `tools/services.toml`.
+says what and starts nothing (the dashboard starts the rest). Services, folders and interpreters are listed in `tools/services.toml`.
 
 ## Who runs what
 
@@ -118,8 +130,8 @@ Screen-record the whole rehearsal. It's the backup if the live demo fails.
 | Who | Command (in the module folder) | It works when |
 | :--- | :--- | :--- |
 | Adelin | App on the phone: **Connect to this phone** on the Polar card. Fallback, never at the same time: `venv\Scripts\python polar_reader.py` | Heart rate within seconds, RMSSD after about 1 minute |
-| Andreea | `venv\Scripts\python vision_affect.py` | The webcam window shows the emotion and valence/arousal; `NO FACE` when you leave |
-| Diana | `.venv\Scripts\python eeg_reader.py` | `FAA: .. Calm: .. Focus: ..` lines. An empty `NEUROSITY_DEVICE_ID` in `.env` runs it in mock mode |
+| Andreea | `venv\Scripts\python vision_affect.py` (`.venv` if `setup.bat` made it) | The webcam window shows the emotion and valence/arousal; `NO FACE` when you leave |
+| Diana | `node eeg_reader.js` (once before: `npm install`) | `FAA: .. Calm: .. Focus: ..` lines. An empty `NEUROSITY_DEVICE_ID` in `.env` runs it in mock mode |
 | Alisa | Open Choregraphe and wait for the 3D robot, then `.\run.bat` | `Conectat cu succes la NAOqi!`, then `Conectat la broker` |
 
 ### B2. Check the live data (hub monitor, Adelin)
@@ -201,24 +213,47 @@ Before you start: Choregraphe open with the robot visible, the bridge running, t
 | University Wi-Fi blocks something | Everything uses port 443 (WSS); fall back to a phone hotspot. The Crown also needs internet. |
 | The app shows "The robot is not connected" | The bridge is down: check its terminal. The interview waits and repeats the question when the robot is back. |
 | `next_question` does nothing | The hub ignores it while the robot speaks. The reason is in `journalctl -u hri-fusion-engine -f`. |
+| Preflight: `the hub is an old version` | Update the server, step E1. |
+| Dashboard: a service says what is missing | Do what the red line says, then press **Start** again. |
 | A session does not start | The question file is broken or missing. The hub's log says what is wrong; check it with `python interview.py` in `hub-server/fusion-engine`. |
 
 ---
 
-## E. Robot test: first interview on the physical NAO
+## E. First interview on the physical NAO
 
-Goal: one adaptive and one non-adaptive interview from intro to closing line, both recorded without gaps.
+Goal: one adaptive and one non-adaptive interview from the intro to the closing line, with the real Polar (phone), Crown
+and webcam, both recorded without gaps. Plan about 90 minutes.
 
-### E1. Network
+### E1. The day before
+
+**Server.** It needs the interview flow and the recorder. On the server, after the branch is merged into `main`:
+
+```bash
+cd /opt/hri-affective-system && sudo git pull && sudo bash hub-server/fusion-engine/install_service.sh
+```
+
+Then install the recorder once: [hub-server/recorder/README.md](../hub-server/recorder/README.md). Check:
+
+- [ ] Preflight: `hub` and `session/state` are green. Red with `the hub is an old version` means the update did not work
+- [ ] `journalctl -u hri-recorder -n 3` shows `Connected (Success)`
+
+**Every laptop that runs a module:**
+
+- [ ] The branch or `main` with these changes is checked out, and the module's setup was run
+- [ ] [changes_for_team.md](changes_for_team.md): the owner did what it says
+- [ ] The dashboard shows no red line under the services this laptop runs
+
+**Phone:** the release APK is installed ([mobile-app/README.md](../mobile-app/README.md#release-apk)). **Charge** the
+armband, the Crown, the robot and the phone.
+
+### E2. At the robot
 
 | Device | Needs | How |
 | :--- | :--- | :--- |
-| Bridge laptop | The NAO **and** the internet: the broker is reached over `wss`, port 443 | The NAO's network if it has internet. Otherwise Wi-Fi for the NAO, plus a cable or USB tethering for the internet. |
-| Phone | Internet only, its own hotspot is fine | Install the release APK ([mobile-app/README.md](../mobile-app/README.md#release-apk)): it runs without a laptop. |
-| Sensor and monitor laptops | Internet only | Any network |
-| Server | Nothing to do | Always on |
+| Laptop with the bridge | The NAO **and** the internet: the broker is reached over `wss`, port 443 | The NAO's network if it has internet. Otherwise Wi-Fi for the NAO, plus a cable or USB tethering for the internet. |
+| Phone, other laptops, Crown | Internet only | Any network; a phone hotspot is fine |
 
-In `robot-nao/.env` on the bridge laptop, set the robot's address (press the chest button once and it says its IP):
+In `robot-nao/.env`, set the robot's address (press the chest button once and it says its IP):
 
 ```ini
 NAO_IP="<IP the robot says>"
@@ -226,82 +261,86 @@ NAO_PORT="9559"
 NAO_DEVICE_NAME="nao6"
 ```
 
-### E2. Before the first session
-
-On the server, after this branch is merged into `main`:
-
-```bash
-cd /opt/hri-affective-system && sudo git pull && sudo bash hub-server/fusion-engine/install_service.sh
-```
-
-Then install the recorder once: [hub-server/recorder/README.md](../hub-server/recorder/README.md).
-
-At the robot:
-
 - [ ] It stands on a flat floor, with an arm's length of free space around it, and someone stays within reach
 - [ ] Autonomous Life is off (heart button in Choregraphe), otherwise it moves and talks by itself
-- [ ] Its language is English, and the volume is right for the room
 - [ ] Choregraphe's virtual robot and `fake_robot.py` are closed: only one robot may listen to the broker
+- [ ] The webcam is at the robot's eye height, right next to its head, and sees the user's face in the middle
 
-### E3. Start order
+### E3. Start, in this order
 
-| # | What | Where | It works when |
-| :--- | :--- | :--- | :--- |
-| 1 | Broker and hub | Server: `systemctl status hri-fusion-engine` | `active (running)` and `Connected to broker (Success)` |
-| 2 | Recorder | Server: `journalctl -u hri-recorder -n 3` | `Connected (Success)` |
-| 3 | Hub monitor | `hub-server/tools`: `python hub_monitor.py` | A `HUB ->` line every second |
-| 4 | Robot connection | `robot-nao`: `.\run.bat test` | The robot wakes up |
-| 5 | Robot bridge | `robot-nao`: `.\run.bat`, leave it running | Monitor: `ROBOT status: idle` |
-| 6 | App, with the armband | Phone: **Connect to this phone** on the Polar card, and leave the app open | `Connected`, robot `Ready`, a live heart rate |
-| 7 | Other real sensors, if used | `python tools/launcher.py robot --only cv,eeg` | Monitor: that sensor is `ok` |
-| 8 | Preflight | `python tools/launcher.py check` | Every part you use is `OK`; sensors you mock later still say `FAIL` |
+One laptop can run everything. If the Crown or the webcam is on another laptop, open the dashboard there too, and press
+**Start** only next to that service.
 
-The mock generator starts later, right after the session, so that its calm first minute is the baseline. If a real
-sensor is running, mock only the others, for example `python mock_generator.py --sources eeg,cv`.
+| # | Do | It works when |
+| :--- | :--- | :--- |
+| 1 | Double-click `tools\dashboard.bat` | The page opens |
+| 2 | Look at **Preflight** | `broker`, `hub` and `session/state` are green. The robot and the sensors are still red |
+| 3 | **Check robot** → **Run**, before the bridge. The robot stands up, talks, plays every animation, is interrupted in a long sentence and sits down | `Passed`. Otherwise the last lines of its log name what failed. Follow its warnings about language, battery and Autonomous Life |
+| 4 | **Start robot profile** | NAO bridge, Computer vision and EEG are `Running`; the robot stands up; `robot/status` turns green |
+| 5 | Put on the Crown and the armband. Phone: **Connect to this phone** on the Polar card. Leave the app open | A live heart rate in the app |
+| 6 | Wait until **Preflight** is all green | RMSSD needs about a minute. `telemetry/eeg` is yellow until the Crown sits well on F5 and F6 |
+
+Did an animation fail in step 3? The interview still works: the robot only skips that movement. If **speech** or
+**stop** failed, don't start a session.
+
+If the bridge hangs at `Conectare la tcp://...`, then `NAO_IP` is wrong or the laptop is on another network.
 
 ### E4. Session 1: adaptive
 
-1. App: **Start a session** → **Start**. Then start the mock generator.
-2. After 60 s the robot says the intro and asks question 1. Check:
+1. App: **Start a session** → **Start**. The user sits still and quiet for 60 s: that is the baseline.
+2. The robot says the intro and asks question 1. Check:
    - [ ] The app shows "Question 1 of 6" with the text the robot is saying
    - [ ] **Next question** is disabled while the robot speaks, and works once it is done
    - [ ] The robot never starts a sentence before the previous one is finished
 3. Answer each question for about 20 s, then press **Next question**.
-   - [ ] The robot steps in at least once during a stress episode (with the mock: right after the interview starts, then every 2 minutes), and never twice within 30 s
+   - [ ] If the user is stressed, the robot steps in, never twice within 30 s. A calm user gets no intervention, and that
+     is correct. To provoke one, let the user count down from 1022 in steps of 13, out loud and fast
 4. After question 6, press **Finish the interview**.
    - [ ] The robot says the whole closing line, and only then the app shows "Session finished"
-5. Write down the session ID from the app. Stop the mock generator.
+5. Write down the session ID from the app.
+
+Keep an eye on the preflight: if something turns red, note the time.
 
 ### E5. Session 2: non-adaptive
 
-The app always starts adaptive sessions, so start this one from `hub-server/tools`:
+Let the user rest for a few minutes first. The app always starts adaptive sessions, so start this one from a terminal in
+the repository folder:
 
-```bash
-python session_control.py start --non-adaptive
+```powershell
+sensory-inputs\polar-strap\venv\Scripts\python hub-server\tools\session_control.py start --non-adaptive
 ```
 
-Start the mock generator again, and tap **Open the running session** in the app. Same steps as before, but:
+Tap **Open the running session** in the app. The preflight shows `non-adaptive`. Same steps as before, but:
 
-- [ ] The robot only says the intro, the questions and the closing line, even during a stress episode
+- [ ] The robot only says the intro, the questions and the closing line, even when the user is stressed
 
-Do a short third session to test the emergency case: press **Stop the session** while the robot is speaking.
+Then a short third session for the emergency case: press **Stop the session** while the robot is speaking.
 
 - [ ] The robot falls silent right away and returns to its standing pose
 
-### E6. Check the recordings
+At the end: **Stop all**. The robot sits down and relaxes its motors.
 
-On the server, in `/opt/hri-affective-system/hub-server/recorder`:
+### E6. Check both recordings
+
+On the server:
 
 ```bash
-venv/bin/python summarize.py
-venv/bin/python summarize.py <session_id>
+cd /opt/hri-affective-system/hub-server/recorder
+venv/bin/python summarize.py                  # the latest sessions
+venv/bin/python summarize.py <session_id>     # once for each of the two
 ```
 
-For both sessions:
+| For both sessions | Adaptive | Non-adaptive |
+| :--- | :--- | :--- |
+| `Finished` has a time | yes | yes |
+| `robot/command` | 8 plus one per intervention | exactly 8 (intro, 6 questions, closing) |
+| `robot/status` | at least 2 per command | at least 2 per command |
+| `telemetry/polar`, `eeg`, `cv` | all there, none marked `simulated` | the same |
+| Gaps in `affect/state` | none | none |
 
-- [ ] `Finished` has a time, and `Duration` matches what you saw
-- [ ] `robot/command` is 8 for the non-adaptive session (intro, 6 questions, closing), and 8 plus the interventions for the adaptive one
-- [ ] Every sensor you used has messages
-- [ ] No gaps in `affect/state`
+If something looks wrong, note the time: `journalctl -u hri-fusion-engine --since "14:30"` shows what the hub did. The
+dashboard's logs are in `logs/` on each laptop. They are overwritten at the next start, so copy them first.
 
-If something looks wrong, note the time: `journalctl -u hri-fusion-engine --since "14:30"` shows what the hub did.
+**Without the real robot or sensors:** practise with **Start dev profile**. To fake single sensors in a real run, tick
+them next to **Mock generator** and press **Start** right after the session started, so that its calm first minute is
+the baseline. The preflight then stays red for them on purpose.
