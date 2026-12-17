@@ -7,6 +7,7 @@ export const TOPICS = {
   robotStatus: 'robot/status',
   sessionState: 'session/state',
   sessionControl: 'session/control',
+  polarTelemetry: 'telemetry/polar',
 } as const;
 
 export interface Envelope<T> {
@@ -61,6 +62,16 @@ export type SessionCommand =
   | { command: 'stop' }
   | { command: 'next_question' };
 
+/** telemetry/polar, sent by the app when the armband is connected to the phone */
+export interface PolarData {
+  hr_bpm: number;
+  /** Beat intervals since the last message; null if the sensor does not provide them */
+  rr_ms: number[] | null;
+  /** RMSSD over the last 60 s; null until there are enough clean beats */
+  rmssd_ms: number | null;
+  contact: boolean | null;
+}
+
 export type HubMessage =
   | { topic: typeof TOPICS.affectState; envelope: Envelope<AffectState> }
   | { topic: typeof TOPICS.robotStatus; envelope: Envelope<RobotStatus> }
@@ -74,6 +85,19 @@ export function buildSessionControl(data: SessionCommand, nowMs = Date.now()): E
     device: 'expo_app',
     timestamp: nowMs / 1000,
     status: 'ok',
+    mock: false,
+    data,
+  };
+}
+
+/** What the app sends on telemetry/polar, once per second. Without valid data, status and data say so (rule 4). */
+export function buildPolarTelemetry(data: PolarData | null, nowMs = Date.now()): Envelope<PolarData> {
+  return {
+    v: CONTRACT_VERSION,
+    source: 'polar',
+    device: 'polar_verity_sense_android',
+    timestamp: nowMs / 1000,
+    status: data ? 'ok' : 'no_signal',
     mock: false,
     data,
   };

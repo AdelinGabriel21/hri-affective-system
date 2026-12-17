@@ -24,6 +24,14 @@ CONTRACT_EMOTIONS = {"happy", "neutral", "surprise", "sad", "fear", "angry", "di
 # The spec only lists the 7 Ekman emotions. If False, "disappointment" is sent as "sad".
 ALLOW_DISAPPOINTMENT = os.getenv("ALLOW_DISAPPOINTMENT", "false").lower() == "true"
 
+# gaze_on_target is approximate: it means "frontal face with both eyes visible, near the middle of the picture".
+# The camera sits at the robot's eye height, so someone who faces the camera faces the robot.
+GAZE_ON_TARGET = os.getenv("GAZE_ON_TARGET", "true").lower() == "true"
+GAZE_MAX_OFFSET = (0.25, 0.30)  # how far from the middle the face may be, as a share of width and height
+face_detector = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+eye_detectors = [cv2.CascadeClassifier(cv2.data.haarcascades + name)  # the second one is for people with glasses
+                 for name in ("haarcascade_eye.xml", "haarcascade_eye_tree_eyeglasses.xml")]
+
 # ---------------------------------------------------------
 # RUSSELL CIRCUMPLEX 2D COORDINATES
 # ---------------------------------------------------------
@@ -80,13 +88,13 @@ def create_mqtt_client():
     if MQTT_USERNAME:
         client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
 
+    client.on_connect = lambda c, userdata, flags, reason, properties: print(f"[MQTT] Broker answered: {reason}")
+    client.on_disconnect = lambda c, userdata, flags, reason, properties: print(f"[MQTT] Connection lost: {reason}")
+
     print(f"[MQTT] Connecting to wss://{MQTT_HOST}:{MQTT_PORT}...")
-    try:
-        client.connect(MQTT_HOST, MQTT_PORT, keepalive=60)
-        client.loop_start()
-        print("[MQTT] Connected to broker.")
-    except Exception as e:
-        print(f"[MQTT WARNING] Broker unreachable ({e}). Continuing in local preview mode.")
+    # Keeps trying in the background, also if the broker is not reachable yet; the preview works meanwhile
+    client.connect_async(MQTT_HOST, MQTT_PORT, keepalive=60)
+    client.loop_start()
     return client
 
 
@@ -125,6 +133,23 @@ def face_was_found(face, frame):
     if rw <= 0 or rh <= 0:
         return False
     return not (rw >= 0.95 * w and rh >= 0.95 * h)
+
+
+def looks_at_robot(frame):
+    """Approximate eye contact, see GAZE_ON_TARGET: frontal face near the middle, with an eye on each side."""
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    h, w = gray.shape
+    faces = face_detector.detectMultiScale(gray, 1.1, 5, minSize=(h // 8, h // 8))
+    if len(faces) == 0:
+        return False
+    x, y, fw, fh = max(faces, key=lambda face: face[2] * face[3])
+    if abs((x + fw / 2) / w - 0.5) > GAZE_MAX_OFFSET[0] or abs((y + fh / 2) / h - 0.5) > GAZE_MAX_OFFSET[1]:
+        return False
+    size = 200  # every face at the same size, so that distance to the camera does not matter
+    upper_face = cv2.resize(gray[y:y + int(0.6 * fh), x:x + fw], (size, int(0.6 * size)))
+    eyes = [eye for detector in eye_detectors for eye in detector.detectMultiScale(upper_face, 1.1, 3, minSize=(25, 25))]
+    centres = [ex + ew / 2 for ex, _, ew, _ in eyes]
+    return any(c < size / 2 for c in centres) and any(c > size / 2 for c in centres)
 
 
 def calibrate_and_disambiguate(raw):
@@ -237,16 +262,20 @@ def inference_worker(mqtt_client):
                         "arousal": smoothed_arousal,
                         "emotion": contract_emotion(dominant_emotion),
                         "emotion_confidence": dominant_confidence,
-                        "gaze_on_target": None,  # not implemented yet (null per spec)
+                        "gaze_on_target": looks_at_robot(frame_copy) if GAZE_ON_TARGET else None,
                     })
                 else:
                     face_present = False
                     publish(mqtt_client, "no_signal", None)
             except Exception as e:
+                publish(mqtt_client, "error", None)
                 key = type(e).__name__
                 if key not in _warned_errors:
                     _warned_errors.add(key)
                     print(f"[CV WARNING] Inference error ({key}): {e}")
+        else:
+            face_present = False
+            publish(mqtt_client, "no_signal", None)
 
         time.sleep(0.20)
 
@@ -311,7 +340,7 @@ def main():
 
     if cap is None:
         print(f"[FATAL] Camera index {CAMERA_INDEX} unreachable.")
-        return
+        sys.exit(1)  # an error code, so that the launcher tries again
 
     window_name = "Affective Computing - Fine-Tuned Emotion Monitor"
     cv2.namedWindow(window_name, cv2.WINDOW_AUTOSIZE)
@@ -325,6 +354,8 @@ def main():
         while is_running:
             ret, frame = cap.read()
             if not ret or frame is None:
+                with frame_lock:
+                    latest_frame = None  # camera lost: report no_signal, not the last picture again and again
                 time.sleep(0.02)
                 continue
 

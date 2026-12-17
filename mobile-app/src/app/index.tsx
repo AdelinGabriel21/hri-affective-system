@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Button } from '@/components/Button';
+import { PolarCard } from '@/components/PolarCard';
 import { StatusCard } from '@/components/StatusCard';
 import { useNow } from '@/components/useNow';
 import { useHub } from '@/mqtt/HubProvider';
@@ -39,6 +40,7 @@ export default function HomeScreen() {
         <Text style={styles.heading}>System</Text>
         {SENSORS.map(({ id, name, noSignal }) => {
           const source = alive ? hub.affect?.sources[id] : undefined;
+          if (id === 'polar') return <PolarCard key={id} name={name} hubStatus={source} whyUnknown={whyUnknown} />;
           if (!source) return <StatusCard key={id} name={name} detail={whyUnknown} {...UNKNOWN} />;
           const { label, detail, tone } = SOURCE_STATUS[source];
           return (

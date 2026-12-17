@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HRI dashboard</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f2f5f6, #101719);
+    --card: light-dark(#fff, #182225);
+    --line: light-dark(#dbe3e5, #2a373b);
+    --text: light-dark(#12262b, #e4edef);
+    --muted: light-dark(#55696f, #93a7ad);
+    --accent: light-dark(#0c6b7a, #58b7c7);
+    --on-accent: light-dark(#fff, #0b1a1d);
+    --ok: light-dark(#1b7a43, #5fcf8d);
+    --warning: light-dark(#8a5a00, #f0b94a);
+    --fault: light-dark(#b3261e, #ff8a80);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 24px; }
+  h1 { font-size: 20px; margin: 0 auto 0 0; }
+  h2 { font-size: 16px; margin: 0; }
+  main { display: grid; grid-template-columns: minmax(340px, 1fr) minmax(0, 1.6fr); gap: 20px; padding: 0 24px 32px; align-items: start; }
+  @media (max-width: 900px) { main { grid-template-columns: minmax(0, 1fr); } }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; margin-bottom: 20px; }
+  .about { color: var(--muted); font-size: 13px; margin: 2px 0 10px; }
+  button { font: inherit; font-size: 14px; padding: 6px 12px; border-radius: 7px; border: 1px solid var(--line); background: transparent; color: var(--text); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .4; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.stop { border-color: var(--fault); color: var(--fault); }
+  .row { border-top: 1px solid var(--line); padding: 10px 0; }
+  .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .name { font-weight: 600; }
+  .buttons { display: inline-flex; gap: 8px; }
+  .grow { flex: 1; min-width: 8px; }
+  .state, .level { font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .state::before, .level::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: currentColor; margin-right: 6px; }
+  .ok { color: var(--ok); } .warning { color: var(--warning); } .fault { color: var(--fault); } .idle { color: var(--muted); }
+  .detail { font-size: 13px; color: var(--muted); }
+  .problem { font-size: 13px; color: var(--fault); margin-top: 4px; }
+  details { margin-top: 6px; }
+  summary { font-size: 13px; color: var(--muted); cursor: pointer; width: fit-content; }
+  pre { margin: 8px 0 0; padding: 10px; max-height: 320px; overflow: auto; background: var(--page); border-radius: 7px; font: 12px/1.5 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .check { display: grid; grid-template-columns: 74px 128px minmax(0, 1fr); gap: 8px; border-top: 1px solid var(--line); padding: 8px 0; }
+  .check .text { overflow-wrap: anywhere; }
+  .check.fault .text { font-weight: 600; }
+  label { font-size: 13px; }
+  #message { margin: 0 24px 16px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--fault); color: var(--fault); background: var(--card); display: flex; gap: 12px; align-items: center; }
+  #message[hidden] { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>HRI dashboard</h1>
+  <button class="primary" data-profile="robot">Start robot profile</button>
+  <button data-profile="dev">Start dev profile</button>
+  <button class="stop" id="stop-all">Stop all</button>
+</header>
+<div id="message" role="alert" hidden><span></span><span class="grow"></span><button>Dismiss</button></div>
+<main>
+  <div>
+    <section><h2>Preflight</h2><p class="about" id="preflight-about"></p><div id="preflight"></div></section>
+    <section><h2>One-off checks</h2><p class="about">The result is in the log of each check.</p><div id="task"></div></section>
+    <section><details id="notes"><summary>What the dashboard did</summary><pre></pre></details></section>
+  </div>
+  <div>
+    <section><h2>Robot profile</h2><p class="about" id="about-robot"></p><div id="robot"></div></section>
+    <section><h2>Dev profile</h2><p class="about" id="about-dev"></p><div id="dev"></div></section>
+  </div>
+</main>
+<script>
+const $ = (selector, root = document) => root.querySelector(selector);
+const LEVELS = { ok: "OK", warning: "Check", fault: "Fault" };
+const STATES = {  // text and color of each state
+  stopped: ["Stopped", "idle"], running: ["Running", "ok"], external: ["Running elsewhere", "ok"],
+  restarting: ["Crashed, restarting", "warning"], stopping: ["Stopping", "warning"],
+  finished: ["Finished", "idle"], crashed: ["Crashed", "fault"],
+};
+const TASK_STATES = { finished: ["Passed", "ok"], crashed: ["Found problems", "fault"], stopped: ["Not run yet", "idle"] };
+const rows = new Map();  // key -> its elements; created once, so that open logs and checkboxes survive an update
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function showMessage(text) {
+  $("#message span").textContent = text;
+  $("#message").hidden = !text;
+}
+
+async function act(request) {
+  showMessage("");
+  try {
+    const response = await fetch("/api/action", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request),
+    });
+    if (!response.ok) showMessage((await response.json()).error);
+  } catch {
+    showMessage("The dashboard program does not answer. Is its window still open?");
+  }
+}
+
+function button(label, onClick) {
+  const node = element("button", "", label);
+  node.type = "button";
+  node.onclick = onClick;
+  return node;
+}
+
+function createRow(service, sensors) {
+  const { key, name } = service;
+  const isTask = key.startsWith("task/");
+  const row = element("div", "row"), head = element("div", "head");
+  const state = element("span", "state"), detail = element("span", "detail"), problem = element("div", "problem");
+  const boxes = [];
+  head.append(element("span", "name", service.label), state, detail, element("span", "grow"));
+  if (key === "robot/mock") {
+    for (const sensor of sensors) {
+      const label = element("label"), box = element("input");
+      box.type = "checkbox";
+      box.value = sensor;
+      boxes.push(box);
+      label.append(box, " ", sensor);
+      head.append(label);
+    }
+  }
+  const mock = () => (key === "dev/mock" ? sensors : boxes.filter((box) => box.checked).map((box) => box.value));
+  const start = button(isTask ? "Run" : "Start", () => act({ action: "start", key, mock: mock() }));
+  const stop = button("Stop", () => act({ action: "stop", key }));
+  const restart = button("Restart", () => act({ action: "restart", key }));
+  const buttons = element("span", "buttons");
+  buttons.append(start, stop, ...(isTask ? [] : [restart]));
+  head.append(buttons);
+  const details = element("details"), log = element("pre");
+  details.append(element("summary", "", "Log"), log);
+  details.ontoggle = refresh;
+  if (isTask) start.addEventListener("click", () => { details.open = true; });
+  row.append(head, problem, details);
+  return { row, state, detail, problem, start, stop, restart, details, log };
+}
+
+function updateRow(service, sensors) {
+  let row = rows.get(service.key);
+  if (!row) {
+    row = createRow(service, sensors);
+    rows.set(service.key, row);
+    $(`#${service.key.split("/")[0]}`).append(row.row);
+  }
+  const [text, level] = (service.key.startsWith("task/") && TASK_STATES[service.state]) || STATES[service.state];
+  setText(row.state, text);
+  row.state.className = `state ${level}`;
+  const active = ["running", "restarting", "stopping"].includes(service.state);
+  setText(row.detail, [
+    service.restarts ? `${service.restarts} restart${service.restarts > 1 ? "s" : ""}` : "",
+    !active && service.state !== "external" ? service.about : "",
+  ].filter(Boolean).join(", "));
+  setText(row.problem, active ? "" : service.problems.join("; "));
+  row.start.disabled = active || service.state === "external";
+  row.stop.disabled = !active || service.state === "stopping";
+  row.restart.disabled = row.stop.disabled;
+  if (service.log) updateLog(row.log, service.log.join("\n") || "No output yet.");
+}
+
+function updateLog(log, text) {
+  if (log.textContent === text) return;
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+  log.textContent = text;
+  if (atEnd) log.scrollTop = log.scrollHeight;
+}
+
+function updatePreflight(lines) {
+  $("#preflight").replaceChildren(...lines.map(({ name, level, text }) => {
+    const line = element("div", `check ${level}`);
+    line.append(element("span", `level ${level}`, LEVELS[level]), element("span", "", name), element("span", "text", text));
+    return line;
+  }));
+}
+
+let refreshing = false;
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const open = [...rows].filter(([, row]) => row.details.open).map(([key]) => key);
+    const state = await (await fetch(`/api/state?logs=${open.join(",")}`)).json();
+    for (const [profile, about] of Object.entries(state.profiles)) setText($(`#about-${profile}`), about);
+    for (const services of Object.values(state.groups)) services.forEach((s) => updateRow(s, state.sensors));
+    updatePreflight(state.preflight);
+    setText($("#preflight-about"), state.profile === "dev"
+      ? "Live, from the local broker of the dev profile."
+      : "Live, from the real broker. Simulated sensor data counts as a fault.");
+    updateLog($("#notes pre"), state.notes.join("\n") || "Nothing yet.");
+  } catch {
+    updatePreflight([{ name: "dashboard", level: "fault", text: "The dashboard program does not answer. Is its window still open?" }]);
+  } finally {
+    refreshing = false;
+  }
+}
+
+document.querySelectorAll("[data-profile]").forEach((node) => {
+  node.onclick = () => act({ action: "start_profile", profile: node.dataset.profile });
+});
+$("#stop-all").onclick = () => act({ action: "stop_all" });
+$("#message button").onclick = () => showMessage("");
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

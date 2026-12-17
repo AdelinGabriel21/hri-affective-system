@@ -12,6 +12,8 @@ const MQTT_HOST = process.env.MQTT_HOST || "hri.thecraceatree.com";
 const MQTT_PORT = Number(process.env.MQTT_PORT || 443);
 const MQTT_TOPIC = process.env.MQTT_TOPIC || "telemetry/eeg";
 const USE_WSS = (process.env.MQTT_USE_WSS || "true").toLowerCase() === "true";
+const MQTT_USERNAME = process.env.MQTT_USERNAME || undefined;
+const MQTT_PASSWORD = process.env.MQTT_PASSWORD || undefined;
 
 const DEVICE_ID = (process.env.NEUROSITY_DEVICE_ID || "").trim();
 // Numele publicat in campul "device" din mesaj. Nu publicam DEVICE_ID-ul real,
@@ -65,7 +67,14 @@ function createMqttClient() {
     ? `wss://${MQTT_HOST}:${MQTT_PORT}/mqtt`
     : `mqtt://${MQTT_HOST}:${MQTT_PORT}`;
   console.log(`[MQTT] Conectare la ${MQTT_HOST}:${MQTT_PORT}...`);
-  const client = mqtt.connect(url, { clientId: "eeg-crown-client", keepalive: 60 });
+  const client = mqtt.connect(url, {
+    clientId: "eeg-crown-client",
+    keepalive: 60,
+    username: MQTT_USERNAME,
+    password: MQTT_PASSWORD,
+    // Fara conexiune, mesajele se pierd. Altfel ar ajunge toate deodata la reconectare, iar hub-ul le-ar crede actuale.
+    queueQoSZero: false,
+  });
   client.on("connect", () => console.log("[MQTT] Conectat."));
   client.on("error", (err) => console.error("[MQTT ERROR]", err.message));
   return client;

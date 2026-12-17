@@ -8,7 +8,6 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { DeveloperPanel } from '@/components/DeveloperPanel';
 import { Pill } from '@/components/Pill';
 import { useNow } from '@/components/useNow';
-import { useScreenOn } from '@/components/useScreenOn';
 import type { RobotState, SessionCommand, SessionState } from '@/mqtt/contract';
 import { useHub } from '@/mqtt/HubProvider';
 import { isHubAlive, isSessionRunning } from '@/mqtt/hubState';
@@ -19,7 +18,6 @@ import { colors } from '@/theme';
 const HUB_TIMEOUT_MS = 5000;
 
 export default function SessionScreen() {
-  useScreenOn();
   const hub = useHub();
   const now = useNow();
   const router = useRouter();

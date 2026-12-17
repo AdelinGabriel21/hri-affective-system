@@ -67,6 +67,7 @@ if not exist ".env" (
         echo # MQTT_USERNAME=
         echo # MQTT_PASSWORD=
         echo # ALLOW_DISAPPOINTMENT=false
+        echo # GAZE_ON_TARGET=false
     ) > .env
 )
 

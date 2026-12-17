@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { buildSessionControl, parseHubMessage } from './contract.ts';
+import { buildPolarTelemetry, buildSessionControl, parseHubMessage } from './contract.ts';
 
 const envelope = (data: unknown, extra = {}) =>
   JSON.stringify({ v: 1, source: 'hub', device: 'fusion_engine', timestamp: 100.5, status: 'ok', mock: false, data, ...extra });
@@ -16,6 +16,13 @@ test('session/control start follows the contract', () => {
     mock: false,
     data: { command: 'start', interview_type: 'software_junior', adaptive: true },
   });
+});
+
+test('telemetry/polar follows the contract, with and without a signal', () => {
+  const data = { hr_bpm: 78, rr_ms: [812, 790], rmssd_ms: 41.5, contact: true };
+  const envelope = { v: 1, source: 'polar', device: 'polar_verity_sense_android', timestamp: 5, mock: false };
+  assert.deepEqual(buildPolarTelemetry(data, 5000), { ...envelope, status: 'ok', data });
+  assert.deepEqual(buildPolarTelemetry(null, 5000), { ...envelope, status: 'no_signal', data: null });
 });
 
 test('session/state carries the question, and older hubs without question_text still work', () => {

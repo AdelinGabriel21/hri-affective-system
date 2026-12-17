@@ -50,7 +50,7 @@ This is the single source of truth for every message on the broker. If your code
 
 | Topic | Publisher | Subscribers | Rate | QoS | Retained |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `telemetry/polar` | Polar reader | hub | 1 Hz | 0 | no |
+| `telemetry/polar` | app (armband on the phone) or laptop Polar reader, never both | hub | 1 Hz | 0 | no |
 | `telemetry/eeg` | Crown reader | hub | 1 Hz | 0 | no |
 | `telemetry/cv` | Vision module | hub | 2–4 Hz | 0 | no |
 | `affect/state` | hub (fusion) | app, recorder | 1 Hz | 0 | no |
@@ -120,7 +120,7 @@ Sensors publish **measured features**, plus their own estimates where the device
 | `valence` / `arousal` | float | Circumplex estimate, both in −1…1. |
 | `emotion` | string | `happy`, `neutral`, `surprise`, `sad`, `fear`, `angry`, `disgust`. |
 | `emotion_confidence` | float | 0–1. |
-| `gaze_on_target` | bool \| null | Eye contact with the robot/camera. `null` until implemented. |
+| `gaze_on_target` | bool \| null | Approximate eye contact: `true` when a frontal face with both eyes visible is near the middle of the picture (the camera sits at the robot's eye height). It does not track the pupils, and a blink gives one `false`. `null` when switched off (`GAZE_ON_TARGET=false`). |
 
 ## Hub outputs
 

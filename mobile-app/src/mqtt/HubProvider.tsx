@@ -2,7 +2,14 @@ import mqtt, { type MqttClient } from 'mqtt';
 import { createContext, use, useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
 
 import { MQTT_PASSWORD, MQTT_URL, MQTT_USERNAME } from '@/config';
-import { buildSessionControl, parseHubMessage, TOPICS, type SessionCommand } from './contract';
+import {
+  buildPolarTelemetry,
+  buildSessionControl,
+  parseHubMessage,
+  TOPICS,
+  type PolarData,
+  type SessionCommand,
+} from './contract';
 import { hubReducer, initialHubState, type HubState } from './hubState';
 
 /** Without a connection for this long, the badge changes from "reconnecting" to "offline" (it keeps trying). */
@@ -12,6 +19,8 @@ const ACK_TIMEOUT_MS = 5_000;
 interface Hub extends HubState {
   /** Publish on session/control; resolves when the broker has the message, not when the hub acted on it. */
   send: (command: SessionCommand) => Promise<void>;
+  /** Publish telemetry/polar; null data means "no_signal". Dropped while offline: late telemetry is worthless. */
+  publishPolar: (data: PolarData | null) => void;
 }
 
 const HubContext = createContext<Hub | null>(null);
@@ -93,6 +102,11 @@ export function HubProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const hub = useMemo(() => ({ ...state, send }), [state, send]);
+  const publishPolar = useCallback((data: PolarData | null) => {
+    const client = clientRef.current;
+    if (client?.connected) client.publish(TOPICS.polarTelemetry, JSON.stringify(buildPolarTelemetry(data)), { qos: 0 });
+  }, []);
+
+  const hub = useMemo(() => ({ ...state, send, publishPolar }), [state, send, publishPolar]);
   return <HubContext value={hub}>{children}</HubContext>;
 }
