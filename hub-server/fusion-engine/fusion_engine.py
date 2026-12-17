@@ -53,6 +53,8 @@ TICK_SECONDS = 1.0
 STALE_SECONDS = 3.0
 BASELINE_SECONDS = float(os.getenv("BASELINE_SECONDS", 60))
 INTERVENTION_COOLDOWN_SEC = 30.0   # at most one adaptive intervention in this time
+INTERVENTION_STRESS = float(os.getenv("INTERVENTION_STRESS", 0.4))  # the robot steps in from this stress (0..1) on...
+INTERVENTION_TICKS = 5             # ...when it lasts this many seconds
 POST_INTERVENTION_DELAY_SEC = 12.0
 FAA_SCALE = 0.2               # fallback for FAA before the baseline exists
 
@@ -64,12 +66,11 @@ KALMAN_TAU = float(os.getenv("KALMAN_TAU", 30))
 
 clock = time.time  # swapped for a fake clock when replaying in tests
 
-# Adaptive policy: mood -> (intent, text, animation tag known by the NAO bridge, speech rate)
+# Adaptive policy: mood -> (intent, text, animation tag known by the NAO bridge, speech rate).
+# The robot stays quiet in every other mood: it only helps with stress, it does not comment on good answers.
 POLICY = {
-    "stressed":       ("SOOTHE", "Take your time. Let's take a deep breath before we continue.", "open_arms", 0.85),
-    "unsure":         ("ENCOURAGE", "You are doing fine. Let me rephrase that with a simpler angle.", "nod", 0.95),
-    "calm_confident": ("CHALLENGE", "Great composure. Let's try a deeper technical follow-up question.", "explain", 1.0),
-    "joy":            ("AFFIRM", "I like your enthusiasm! Let's keep that momentum going.", "nod", 1.0),
+    "stressed": ("SOOTHE", "Take your time. Let's take a deep breath before we continue.", "open_arms", 0.85),
+    "unsure":   ("ENCOURAGE", "You are doing fine. There is no rush, take a moment to think.", "nod", 0.95),
 }
 # Interview lines: animation tag per kind, spoken at normal speed
 LINE_ANIMATION = {"intro": "open_arms", "question": "explain", "closing": "nod"}
@@ -216,7 +217,8 @@ class Run:
         self.started_at = clock()
         self.baseline = Baseline()
         self.strategies = make_strategies()
-        self.gates = {name: PolicyGate(cooldown=INTERVENTION_COOLDOWN_SEC) for name in self.strategies}
+        self.gates = {name: PolicyGate(POLICY, INTERVENTION_STRESS, INTERVENTION_TICKS, INTERVENTION_COOLDOWN_SEC)
+                      for name in self.strategies}
         self.pending_eval = None
         self.noise = {}
         self.logger = ComparisonLogger(COMPARISON_DIR, self.run_id, {
@@ -543,10 +545,11 @@ def tick(client):
         for name, strategy in run.strategies.items():
             v, a, extras = strategy.update(inputs, dt)
             mood, probs = classify_circumplex(v, a)
+            stress = stress_index(v, a)
             results[name] = {
-                "valence": round(v, 3), "arousal": round(a, 3), "stress": stress_index(v, a),
+                "valence": round(v, 3), "arousal": round(a, 3), "stress": stress,
                 "mood": mood, "confidence": probs[mood], "probabilities": probs,
-                "would_trigger": run.gates[name].check(mood, now, can_act), **extras,
+                "would_trigger": run.gates[name].check(mood, stress, now, can_act), **extras,
             }
 
         driver = results[run.driver]
