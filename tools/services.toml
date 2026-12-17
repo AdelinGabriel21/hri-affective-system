@@ -118,6 +118,17 @@ env_file = "sensory-inputs/polar-strap/.env"
 source = "polar"
 color = "red"
 
+# For work on the phone app. Only the dashboard has these. They belong to no profile and can run next to either one.
+
+[app.expo]
+label = "Development server"
+about = "for the development build only, the release APK doesn't need it"
+folder = "mobile-app"
+command = ["node", "node_modules/expo/bin/cli", "start"] # not npx: its .cmd file asks a question on Ctrl+C
+needs = ["mobile-app/node_modules"]
+setup = "run npm install in mobile-app"
+port = 8081
+
 # One-off commands. The dashboard has a button for each; "launcher.py check" runs the first one.
 #   excludes  services that must not run at the same time
 
