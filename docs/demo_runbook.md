@@ -11,6 +11,7 @@ Double-click `tools\dashboard.bat` (Python 3.11 or newer, no packages needed). I
 - Start, Stop, Restart and the log of every service
 - a live **Preflight**: green is fine, yellow needs a look, red must be fixed before a session
 - **Check robot** and **Run preflight**
+- **Phone app**: the development server, needed only for the development build of the app
 
 Keep its black window open: closing it ends everything it started. To stop cleanly, so that the robot sits down first,
 press **Stop all** before you close it.

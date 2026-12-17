@@ -15,13 +15,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from launcher import (RESTART_SECONDS, SENSORS, WINDOWS, Service, Supervisor, build_service, load_config,
-                      preflight_service, prepare_process)
+                      port_open, preflight_service, prepare_process)
 
 HOST = "127.0.0.1"  # this computer only: whoever can open the page can move the robot
 PORT = 8765
 PAGE = Path(__file__).with_name("dashboard.html")
 TICK_SECONDS = 0.2
 PREFLIGHT_MAX_AGE = 5  # an older report means that the watcher is stuck
+EXTERNAL_CHECK_SECONDS = 3
+# Groups next to the profiles, and where services.toml describes them. They can run together with either profile.
+OTHER_GROUPS = {"task": "tasks", "app": "app"}
 
 
 class Refused(Exception):
@@ -29,7 +32,10 @@ class Refused(Exception):
 
 
 class Dashboard:
-    """All services of all profiles, and what the buttons do. Keys are "<profile>/<service>" or "task/<task>"."""
+    """All services of all profiles, and what the buttons do.
+
+    Keys are "<profile>/<service>", "task/<task>" or "app/<service>".
+    """
 
     def __init__(self, config: dict):
         self.config = config
@@ -40,7 +46,8 @@ class Dashboard:
         self.notes: list[str] = []
         self.preflight: tuple[float, list[dict]] = (0.0, [])
         self.services = {f"{p}/{name}": self.build(p, name) for p in config["profiles"] for name in self.names(p)}
-        self.services |= {f"task/{name}": self.build("task", name) for name in config["tasks"]}
+        self.services |= {f"{g}/{name}": self.build(g, name) for g, section in OTHER_GROUPS.items()
+                          for name in config[section]}
         self.watcher = self.start_watcher()
         threading.Thread(target=self.supervise, daemon=True).start()
 
@@ -53,14 +60,15 @@ class Dashboard:
 
     def spec(self, key: str) -> dict:
         group, name = key.split("/")
-        return self.config["tasks" if group == "task" else "services"][name]
+        return self.config[OTHER_GROUPS.get(group, "services")][name]
 
     def build(self, group: str, name: str, mock: list[str] = ()) -> Service:
         if name == "preflight":
             return preflight_service(self.config, self.profile)
-        if group == "task":
-            service = build_service(name, self.config["tasks"][name], {})
-            service.max_restarts = 0
+        if group in OTHER_GROUPS:
+            service = build_service(name, self.spec(f"{group}/{name}"), {})
+            if group == "task":
+                service.max_restarts = 0
             return service
         profile = self.config["profiles"][group]
         return build_service(name, self.config["services"][name], profile.get("env", {}), mock)
@@ -79,8 +87,18 @@ class Dashboard:
             self.supervisor.start(watcher)
         return watcher
 
+    def check_external(self) -> None:
+        """Notice that something started elsewhere, for example in a terminal, has ended."""
+        for service in list(self.services.values()):
+            if service.state == "external" and not port_open(service.port):
+                service.state = "stopped"
+
     def supervise(self) -> None:
+        next_check = 0.0
         while True:
+            if time.monotonic() > next_check:
+                self.check_external()
+                next_check = time.monotonic() + EXTERNAL_CHECK_SECONDS
             for service in [*self.services.values(), self.watcher]:
                 self.supervisor.tick(service)
             if self.watcher.state == "crashed":  # it must always run, so it has no restart limit
@@ -115,8 +133,8 @@ class Dashboard:
         """Raise Refused if this would disturb something that is running."""
         group, name = key.split("/")
         running = self.running()
-        others = [k for k in running if k.split("/")[0] not in (group, "task")]
-        if group != "task" and others:
+        others = [k for k in running if k.split("/")[0] not in (group, *OTHER_GROUPS)]
+        if group not in OTHER_GROUPS and others:
             raise Refused(f"The {others[0].split('/')[0]} profile is running. Press Stop all first.")
         active = {k.split("/")[1] for k in running}
         excluded = set(self.spec(key).get("excludes", []))
@@ -145,7 +163,7 @@ class Dashboard:
             self.services[key] = service
             if service.problems:
                 raise Refused(f"{name}: {'; '.join(service.problems)}")
-            if group != "task":
+            if group not in OTHER_GROUPS:
                 self.follow_profile(group)
             self.supervisor.start(service)
 
@@ -216,7 +234,7 @@ class Dashboard:
         reported_at, lines = self.preflight
         fresh = time.monotonic() - reported_at < PREFLIGHT_MAX_AGE
         missing = "; ".join(self.watcher.problems) or "Waiting for the first report"
-        groups = [*self.config["profiles"], "task"]
+        groups = [*self.config["profiles"], *OTHER_GROUPS]
         return {
             "profile": self.profile,
             "sensors": SENSORS,

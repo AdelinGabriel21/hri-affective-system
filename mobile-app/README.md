@@ -21,8 +21,9 @@ copy .env.example .env
 npx expo run:android
 ```
 
-This builds, installs and opens the app. Afterwards `npx expo start` is enough, with the phone on the same Wi-Fi as the
-laptop. Run `npx expo run:android` again after adding a package with native code or changing `app.json`.
+This builds, installs and opens the app. Afterwards the development server is enough, with the phone on the same Wi-Fi
+as the laptop: run `npx expo start`, or press **Start** under **Phone app** on the dashboard (`tools\dashboard.bat`).
+The app can't load without it. Run `npx expo run:android` again after adding a package with native code or changing `app.json`.
 
 An emulator works too, but it has no Bluetooth armband.
 
