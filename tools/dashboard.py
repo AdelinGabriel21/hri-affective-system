@@ -63,12 +63,11 @@ class Dashboard:
         return self.config[OTHER_GROUPS.get(group, "services")][name]
 
     def build(self, group: str, name: str, mock: list[str] = ()) -> Service:
-        if name == "preflight":
-            return preflight_service(self.config, self.profile)
         if group in OTHER_GROUPS:
-            service = build_service(name, self.spec(f"{group}/{name}"), {})
+            service = (preflight_service(self.config, self.profile) if name == "preflight"
+                       else build_service(name, self.spec(f"{group}/{name}"), {}))
             if group == "task":
-                service.max_restarts = 0
+                service.max_restarts = 0  # "found problems" is a result, not a crash
             return service
         profile = self.config["profiles"][group]
         return build_service(name, self.config["services"][name], profile.get("env", {}), mock)
