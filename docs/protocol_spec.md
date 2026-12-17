@@ -149,7 +149,9 @@ Sensors publish **measured features**, plus their own estimates where the device
 
 ### `robot/command` (hub → NAO bridge)
 
-`source: "hub"`. The robot only executes; all interview and adaptation logic lives in the hub, so swapping NAO for another robot only means rewriting the bridge. The hub sends adaptive commands only during the `interview` phase of an `adaptive` session, or when no session exists at all (so the loop can be demoed before the app exists).
+`source: "hub"`. The robot only executes; all interview and adaptation logic lives in the hub, so swapping NAO for another robot only means rewriting the bridge. In a session the hub sends the intro, the questions and the closing line, one at a time, each after the robot has finished the previous one.
+
+Adaptive interventions are extra `say` commands. The hub sends them only in the `interview` phase of an `adaptive` session, only while the robot is `idle` and the user is answering, and at most one every 30 s. Without a session the robot stays quiet.
 
 ```json
 "data": {
@@ -169,6 +171,8 @@ Sensors publish **measured features**, plus their own estimates where the device
 | `animation` | string \| null | Abstract tag (`"explain"`, `"open_arms"`, `"nod"`, `"idle"`); the bridge maps it to robot-specific animations. |
 | `speech_rate` | float \| null | 1.0 = normal; < 1 slower. |
 
+The hub adds fields for the recordings, which the bridge ignores: `session_id`, `intent` (`INTRO`, `QUESTION`, `CLOSING`, or the kind of intervention) and `question_index`; for interventions also `triggered_by`, `confidence`, `stress_before` and `fusion_method`.
+
 ### `robot/status` (NAO bridge → hub, app) — retained
 
 `source: "robot"`.
@@ -183,7 +187,9 @@ Sensors publish **measured features**, plus their own estimates where the device
 
 `state`: `"offline"`, `"idle"`, `"speaking"`, `"moving"`. Set an MQTT last-will on this topic with `state: "offline"`.
 
-## Session (app ↔ hub) — reserved for the app phase
+The interview depends on this topic: for every `say`, publish `speaking` and then `idle` when the robot is really done, with that command's id in `last_command_id`. The hub sends the next line only after that. If the robot goes `offline` in the middle of a question, the hub repeats it when the robot is back. If a command gets no reaction for 10 s, the hub goes on without it.
+
+## Session (app ↔ hub)
 
 ### `session/control` (app → hub)
 
@@ -195,7 +201,13 @@ Sensors publish **measured features**, plus their own estimates where the device
 }
 ```
 
-`command`: `"start"`, `"stop"`, `"next_question"`. `adaptive` is the experimental condition (robot adapts vs. does not).
+`adaptive` is the experimental condition (robot adapts vs. does not).
+
+| `command` | Effect |
+| :--- | :--- |
+| `start` | Starts with the baseline. `interview_type` must match a file in `hub-server/fusion-engine/questions/`, otherwise the hub ignores the command. A session that is still running is stopped first. |
+| `next_question` | The robot asks the next question. After the last one it says the closing line, then the session finishes. Ignored outside the interview and while the robot is not `idle`. |
+| `stop` | Sends the robot `"stop"`, then finishes the session. |
 
 ### `session/state` (hub → app, robot) — retained
 
@@ -206,11 +218,17 @@ Sensors publish **measured features**, plus their own estimates where the device
   "interview_type": "software_junior",
   "adaptive": true,
   "question_index": 0,
-  "question_count": 8
+  "question_count": 6,
+  "question_text": null
 }
 ```
 
-`phase`: `"idle"`, `"baseline"` (resting recording for per-user normalization), `"interview"`, `"finished"`.
+| Field | Type | Notes |
+| :--- | :--- | :--- |
+| `phase` | string | `"idle"`, `"baseline"` (resting recording for per-user normalization), `"interview"`, `"finished"`. `finished` comes after the closing line was spoken, because the bridge silences the robot on it. |
+| `question_index` | int \| null | Current question, 0-based. |
+| `question_count` | int \| null | Number of questions in this interview. |
+| `question_text` | string \| null | The question the robot is asking or has asked. `null` outside the interview and during the intro and the closing line. |
 
 ## Mock mode
 

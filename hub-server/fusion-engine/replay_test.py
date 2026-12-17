@@ -70,8 +70,8 @@ def true_stress(t):
 
 
 def simulate_session(seconds, eeg_gap=None):
-    send("session/control", {"command": "start", "interview_type": "replay_test", "adaptive": True})
-    speaking_until, commands = 0.0, 0
+    send("session/control", {"command": "start", "interview_type": "software_junior", "adaptive": True})
+    speaking_until, commands, seen = 0.0, 0, len(client.published)
     for step in range(int(seconds * 4)):          # 4 Hz simulation
         t = step / 4
         now[0] += 0.25
@@ -86,14 +86,14 @@ def simulate_session(seconds, eeg_gap=None):
                               "valence": max(-1, min(1, v + random.gauss(0, 0.08))),
                               "arousal": max(-1, min(1, a + random.gauss(0, 0.08)))})
         if step % 4 == 3:                         # engine tick at 1 Hz
-            before = len(client.published)
             fe.tick(client)
-            for topic, packet in client.published[before:]:
+            for topic, packet in client.published[seen:]:   # also what the last robot/status triggered
                 if topic == "robot/command":
                     data = packet["data"]
                     assert data["action"] == "say" and data["animation"] in ("open_arms", "nod", "explain"), data
                     commands += 1
                     speaking_until = now[0] + 4
+            seen = len(client.published)
             send("robot/status", {"state": "speaking" if now[0] < speaking_until else "idle"})
     send("session/control", {"command": "stop"})
     return commands

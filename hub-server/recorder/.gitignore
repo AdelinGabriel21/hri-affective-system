@@ -1,0 +1,4 @@
+# Recordings contain biometric data: never commit them
+*.db
+*.db-wal
+*.db-shm

@@ -1,7 +1,8 @@
-"""Start or stop an interview session on the hub, the way the app will later (session/control).
+"""Control an interview session on the hub from the command line, like the app does (session/control).
 
     python session_control.py start                     adaptive session (the robot reacts to stress)
     python session_control.py start --non-adaptive      control condition: same session, robot does not adapt
+    python session_control.py next_question             ask the next question (ignored unless the robot is idle)
     python session_control.py stop
 
 Starting a session resets the per-user baseline: the hub records 60 s of rest, then switches to
@@ -26,15 +27,16 @@ MQTT_PASSWORD = os.getenv("MQTT_PASSWORD") or None
 
 def main():
     parser = argparse.ArgumentParser(description="Send session/control to the hub (contract v1).")
-    parser.add_argument("command", choices=["start", "stop"])
-    parser.add_argument("--type", default="demo", help="interview_type for start (default: demo)")
+    parser.add_argument("command", choices=["start", "next_question", "stop"])
+    parser.add_argument("--type", default="software_junior",
+                        help="interview_type for start: a file in fusion-engine/questions (default: software_junior)")
     parser.add_argument("--non-adaptive", action="store_true", help="start a session where the robot does not adapt")
     args = parser.parse_args()
 
     if args.command == "start":
         data = {"command": "start", "interview_type": args.type, "adaptive": not args.non_adaptive}
     else:
-        data = {"command": "stop"}
+        data = {"command": args.command}
     message = {"v": 1, "source": "app", "device": "session_control", "timestamp": time.time(),
                "status": "ok", "mock": False, "data": data}
 
