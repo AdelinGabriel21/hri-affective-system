@@ -195,6 +195,31 @@ class HubTest(unittest.TestCase):
         self.assertGreaterEqual(len(times), 3)
         self.assertTrue(all(b - a >= fe.INTERVENTION_COOLDOWN_SEC for a, b in zip(times, times[1:])), times)
 
+    def test_the_robot_stays_quiet_without_clear_stress(self):
+        body = CALM[0]
+        face = {"face_detected": True, "emotion_confidence": 0.9}
+        moods = {
+            "calm": CALM,
+            "slightly negative face": (body, {**face, "valence": -0.3, "arousal": 0.0}),
+            "happy": (body, {**face, "valence": 0.8, "arousal": 0.4}),
+            "happy and excited": (STRESSED[0], {**face, "valence": 0.9, "arousal": 0.8}),
+        }
+        for name, sensors in moods.items():
+            with self.subTest(name):
+                self.start()
+                self.ticks(90, sensors)
+                self.assertEqual(self.interventions, [])
+
+    def test_the_user_gets_time_to_answer_before_the_robot_steps_in(self):
+        self.start()
+        self.robot("speaking")
+        self.ticks(20, STRESSED)
+        self.robot("idle")
+        self.ticks(fe.INTERVENTION_TICKS - 1, STRESSED)
+        self.assertEqual(self.interventions, [])
+        self.ticks(1, STRESSED)
+        self.assertEqual([c["intent"] for c in self.interventions], ["SOOTHE"])
+
     def test_non_adaptive_sessions_and_demo_runs_never_intervene(self):
         self.start(adaptive=False)
         self.ticks(100, STRESSED)

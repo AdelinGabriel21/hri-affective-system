@@ -293,8 +293,11 @@ If the bridge hangs at `Conectare la tcp://...`, then `NAO_IP` is wrong or the l
    - [ ] **Next question** is disabled while the robot speaks, and works once it is done
    - [ ] The robot never starts a sentence before the previous one is finished
 3. Answer each question for about 20 s, then press **Next question**.
-   - [ ] If the user is stressed, the robot steps in, never twice within 30 s. A calm user gets no intervention, and that
-     is correct. To provoke one, let the user count down from 1022 in steps of 13, out loud and fast
+   - [ ] The robot only steps in after about 5 s of clear stress (0.4 or more in the app's developer view), and never
+     twice within 30 s. A calm or happy user gets no intervention, and that is correct. To provoke one, let the user
+     count down from 1022 in steps of 13, out loud and fast
+   - Does it step in too often or never? Change `INTERVENTION_STRESS` in `hub-server/fusion-engine/.env` on the server
+     (add the line if it is missing), then `systemctl restart hri-fusion-engine`. Never between two sessions you compare
 4. After question 6, press **Finish the interview**.
    - [ ] The robot says the whole closing line, and only then the app shows "Session finished"
 5. Write down the session ID from the app.

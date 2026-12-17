@@ -151,7 +151,7 @@ Sensors publish **measured features**, plus their own estimates where the device
 
 `source: "hub"`. The robot only executes; all interview and adaptation logic lives in the hub, so swapping NAO for another robot only means rewriting the bridge. In a session the hub sends the intro, the questions and the closing line, one at a time, each after the robot has finished the previous one.
 
-Adaptive interventions are extra `say` commands. The hub sends them only in the `interview` phase of an `adaptive` session, only while the robot is `idle` and the user is answering, and at most one every 30 s. Without a session the robot stays quiet.
+Adaptive interventions are extra `say` commands. The hub sends them only in the `interview` phase of an `adaptive` session, only while the robot is `idle` and the user is answering, at most one every 30 s, and only after 5 s of clear stress (`stress` ≥ 0.4 with the mood `stressed` or `unsure`). It never comments on a calm or happy user. Without a session the robot stays quiet.
 
 ```json
 "data": {

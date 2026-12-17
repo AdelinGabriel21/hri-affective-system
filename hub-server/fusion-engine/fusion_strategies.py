@@ -12,7 +12,6 @@ A channel is absent when its sensor is missing, stale or not calibrated yet. Eac
 returns (valence, arousal, extras), both in -1..1; extras are logged for the comparison.
 """
 import math
-from collections import deque
 from dataclasses import dataclass
 
 
@@ -56,22 +55,26 @@ def classify_circumplex(v, a):
 
 
 class PolicyGate:
-    """When would this strategy make the robot react? Same mood for N ticks, plus a cooldown.
+    """When would this strategy make the robot react? Clear stress for N ticks in a row, plus a cooldown.
+
+    Only ticks in which the robot may act count, so the user always gets N seconds to answer first.
 
     Every strategy gets its own gate, so shadow strategies report the interventions they *would*
     have triggered; only the driver's gate actually sends robot commands.
     """
 
-    def __init__(self, window=3, cooldown=20.0):
-        self.recent = deque(maxlen=window)
+    def __init__(self, moods, min_stress, window=5, cooldown=20.0):
+        self.moods = moods            # a joyful, excited user also has a high stress index, so the mood counts too
+        self.min_stress = min_stress
+        self.window = window
         self.cooldown = cooldown
+        self.stressed_ticks = 0
         self.last_fired = -math.inf
 
-    def check(self, mood, now, can_act):
-        self.recent.append(mood)
-        if not can_act or mood == "neutral" or len(self.recent) < self.recent.maxlen:
-            return False
-        if len(set(self.recent)) != 1 or now - self.last_fired < self.cooldown:
+    def check(self, mood, stress, now, can_act):
+        stressed = can_act and mood in self.moods and stress >= self.min_stress
+        self.stressed_ticks = self.stressed_ticks + 1 if stressed else 0
+        if self.stressed_ticks < self.window or now - self.last_fired < self.cooldown:
             return False
         self.last_fired = now
         return True
